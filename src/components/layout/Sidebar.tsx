@@ -3,7 +3,6 @@ import {
   Layers,
   LayoutDashboard,
   Settings,
-  Sparkles,
   Zap,
   type LucideIcon,
 } from "lucide-react";
@@ -54,9 +53,11 @@ export function Sidebar() {
   return (
     <aside className="flex w-60 shrink-0 flex-col border-r border-slate-800/90 bg-[#0c1220] select-none">
       <div className="flex h-16 items-center gap-3 border-b border-slate-800/80 px-5">
-        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-sky-400 to-indigo-500 text-slate-950 shadow-md shadow-sky-500/20">
-          <Sparkles className="h-5 w-5" />
-        </div>
+        <img
+          src="/aether-icon.png"
+          alt="Logo Aether"
+          className="h-9 w-9 shrink-0 rounded-xl shadow-md shadow-sky-500/20"
+        />
         <div className="min-w-0">
           <div className="text-base font-bold tracking-tight text-slate-50">
             Aether
