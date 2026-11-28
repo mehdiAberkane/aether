@@ -1,0 +1,37 @@
+# ==============================================================================
+# Aether - .gitignore (sécurisé pour dépôt GitHub public)
+# ==============================================================================
+
+# Secrets & variables d'environnement locales
+.env
+.env.*
+!.env.example
+docker/.env
+docker/.env.*
+!docker/.env.example
+
+# Données locales Docker (tokens, appareils, historique, BDD Home Assistant)
+docker/homeassistant/
+docker/mosquitto/data/
+docker/mosquitto/log/
+docker/govee2mqtt/
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/WixTools/
+*.pdb
+
+# Éditeurs & OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*

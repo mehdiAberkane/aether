@@ -1,0 +1,42 @@
+services:
+  homeassistant:
+    container_name: aether-homeassistant
+    image: ghcr.io/home-assistant/home-assistant:stable
+    restart: unless-stopped
+    environment:
+      - TZ=${TZ:-Europe/Paris}
+    volumes:
+      - ./homeassistant/config:/config
+    ports:
+      # Sur Windows (Docker Desktop), le mapping de port est le plus fiable.
+      # Sur un serveur Linux / Raspberry Pi, vous pouvez remplacer "ports" par "network_mode: host".
+      - "8123:8123"
+
+  mosquitto:
+    container_name: aether-mosquitto
+    image: eclipse-mosquitto:2
+    restart: unless-stopped
+    volumes:
+      - ./mosquitto/config:/mosquitto/config
+      - ./mosquitto/data:/mosquitto/data
+      - ./mosquitto/log:/mosquitto/log
+    ports:
+      - "1883:1883"
+
+  govee2mqtt:
+    container_name: aether-govee2mqtt
+    image: ghcr.io/wez/govee2mqtt:latest
+    profiles: ["govee"]
+    restart: unless-stopped
+    depends_on:
+      - mosquitto
+    environment:
+      - TZ=${TZ:-Europe/Paris}
+      - GOVEE_MQTT_HOST=mosquitto
+      - GOVEE_MQTT_PORT=1883
+      - GOVEE_EMAIL=${GOVEE_EMAIL:-}
+      - GOVEE_PASSWORD=${GOVEE_PASSWORD:-}
+      - GOVEE_API_KEY=${GOVEE_API_KEY:-}
+      - GOVEE_TEMPERATURE_SCALE=${GOVEE_TEMPERATURE_SCALE:-C}
+    volumes:
+      - ./govee2mqtt:/data
