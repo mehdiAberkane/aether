@@ -1,0 +1,808 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::DialogExt;
+
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
+const CONFIG_FILE_NAME: &str = "portable-config.json";
+const DEFAULT_EXPORT_FILE_NAME: &str = "aether-config.json";
+
+/// Configuration portable d'Aether.
+/// Par sécurité, aucun secret (ex. token Home Assistant) ne fait partie de cette structure.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AetherPortableConfig {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub home_assistant_url: Option<String>,
+    #[serde(default)]
+    pub favorites: Vec<String>,
+    #[serde(default)]
+    pub groups: Vec<DeviceGroup>,
+    #[serde(default)]
+    pub scenes: Vec<Scene>,
+    #[serde(default)]
+    pub automations: Vec<AutomationRule>,
+    #[serde(default)]
+    pub shortcuts: Vec<ShortcutBinding>,
+}
+
+impl Default for AetherPortableConfig {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            home_assistant_url: None,
+            favorites: Vec::new(),
+            groups: Vec::new(),
+            scenes: Vec::new(),
+            automations: Vec::new(),
+            shortcuts: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeviceGroup {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub entity_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Scene {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub actions: Vec<SceneAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SceneAction {
+    pub entity_id: String,
+    pub state: String,
+    #[serde(default)]
+    pub brightness: Option<u8>,
+    #[serde(default)]
+    pub color_temp_kelvin: Option<u16>,
+    #[serde(default)]
+    pub rgb_color: Option<[u8; 3]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationRule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub trigger: AutomationTrigger,
+    #[serde(default)]
+    pub conditions: Vec<AutomationCondition>,
+    #[serde(default)]
+    pub actions: Vec<AutomationAction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationTrigger {
+    pub kind: String,
+    #[serde(default)]
+    pub time: Option<String>,
+    #[serde(default)]
+    pub entity_id: Option<String>,
+    #[serde(default)]
+    pub to_state: Option<String>,
+    #[serde(default)]
+    pub event: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationCondition {
+    pub kind: String,
+    #[serde(default)]
+    pub after: Option<String>,
+    #[serde(default)]
+    pub before: Option<String>,
+    #[serde(default)]
+    pub entity_id: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AutomationAction {
+    pub kind: String,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub brightness: Option<u8>,
+    #[serde(default)]
+    pub rgb_color: Option<[u8; 3]>,
+    #[serde(default)]
+    pub delay_seconds: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShortcutBinding {
+    pub id: String,
+    pub accelerator: String,
+    pub action_type: String,
+    #[serde(default)]
+    pub target_id: Option<String>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigSummary {
+    pub favorites_count: usize,
+    pub groups_count: usize,
+    pub scenes_count: usize,
+    pub automations_count: usize,
+    pub shortcuts_count: usize,
+}
+
+impl From<&AetherPortableConfig> for ConfigSummary {
+    fn from(cfg: &AetherPortableConfig) -> Self {
+        Self {
+            favorites_count: cfg.favorites.len(),
+            groups_count: cfg.groups.len(),
+            scenes_count: cfg.scenes.len(),
+            automations_count: cfg.automations.len(),
+            shortcuts_count: cfg.shortcuts.len(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportResult {
+    pub cancelled: bool,
+    pub file_path: Option<String>,
+    pub summary: Option<ConfigSummary>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub cancelled: bool,
+    pub file_path: Option<String>,
+    pub config: Option<AetherPortableConfig>,
+    pub summary: Option<ConfigSummary>,
+}
+
+fn is_valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn is_valid_entity_id(entity_id: &str) -> bool {
+    if entity_id.is_empty() || entity_id.len() > 255 {
+        return false;
+    }
+    let Some((domain, object_id)) = entity_id.split_once('.') else {
+        return false;
+    };
+    !domain.is_empty()
+        && !object_id.is_empty()
+        && !object_id.contains('.')
+        && domain
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && object_id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn validate_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.len() > 512 {
+        return Err("L'URL Home Assistant dépasse 512 caractères.".to_string());
+    }
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .ok_or_else(|| {
+            "L'URL Home Assistant doit commencer par http:// ou https://.".to_string()
+        })?;
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() {
+        return Err("L'URL Home Assistant doit contenir un nom d'hôte valide.".to_string());
+    }
+    if authority.contains('@') {
+        return Err(
+            "L'URL Home Assistant ne doit pas contenir d'identifiants intégrés.".to_string(),
+        );
+    }
+    Ok(())
+}
+
+pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), String> {
+    if config.schema_version != CURRENT_SCHEMA_VERSION {
+        return Err(format!(
+            "Version de schéma non supportée : {} (attendue : {}).",
+            config.schema_version, CURRENT_SCHEMA_VERSION
+        ));
+    }
+
+    if let Some(url) = &config.home_assistant_url {
+        validate_url(url)?;
+    }
+
+    let mut seen_favorites = HashSet::new();
+    for fav in &config.favorites {
+        if !is_valid_entity_id(fav) {
+            return Err(format!("Identifiant d'entité favori invalide : '{fav}'."));
+        }
+        if !seen_favorites.insert(fav.as_str()) {
+            return Err(format!("Favori en doublon détecté : '{fav}'."));
+        }
+    }
+
+    let mut seen_groups = HashSet::new();
+    for group in &config.groups {
+        if !is_valid_id(&group.id) {
+            return Err(format!("Identifiant de groupe invalide : '{}'.", group.id));
+        }
+        if !seen_groups.insert(group.id.as_str()) {
+            return Err(format!(
+                "Identifiant de groupe en doublon : '{}'.",
+                group.id
+            ));
+        }
+        if group.name.trim().is_empty() || group.name.len() > 100 {
+            return Err(format!(
+                "Nom de groupe invalide pour '{}' (1 à 100 caractères requis).",
+                group.id
+            ));
+        }
+        let mut seen_entities = HashSet::new();
+        for entity_id in &group.entity_ids {
+            if !is_valid_entity_id(entity_id) {
+                return Err(format!(
+                    "Entité invalide '{}' dans le groupe '{}'.",
+                    entity_id, group.name
+                ));
+            }
+            if !seen_entities.insert(entity_id.as_str()) {
+                return Err(format!(
+                    "Entité en doublon '{}' dans le groupe '{}'.",
+                    entity_id, group.name
+                ));
+            }
+        }
+    }
+
+    let mut seen_scenes = HashSet::new();
+    for scene in &config.scenes {
+        if !is_valid_id(&scene.id) {
+            return Err(format!("Identifiant de scène invalide : '{}'.", scene.id));
+        }
+        if !seen_scenes.insert(scene.id.as_str()) {
+            return Err(format!("Identifiant de scène en doublon : '{}'.", scene.id));
+        }
+        if scene.name.trim().is_empty() || scene.name.len() > 100 {
+            return Err(format!(
+                "Nom de scène invalide pour '{}' (1 à 100 caractères requis).",
+                scene.id
+            ));
+        }
+        for action in &scene.actions {
+            if !is_valid_entity_id(&action.entity_id) {
+                return Err(format!(
+                    "Entité invalide '{}' dans la scène '{}'.",
+                    action.entity_id, scene.name
+                ));
+            }
+            if action.state != "on" && action.state != "off" {
+                return Err(format!(
+                    "État invalide '{}' dans la scène '{}' (attendu : 'on' ou 'off').",
+                    action.state, scene.name
+                ));
+            }
+            if let Some(kelvin) = action.color_temp_kelvin
+                && !(1000..=10000).contains(&kelvin)
+            {
+                return Err(format!(
+                    "Température de couleur hors limites ({kelvin}K) dans la scène '{}'.",
+                    scene.name
+                ));
+            }
+        }
+    }
+
+    let valid_trigger_kinds = ["time", "entity_state", "app_start", "pc_event"];
+    let valid_action_kinds = ["entity_set", "group_set", "run_scene", "wait"];
+    let mut seen_automations = HashSet::new();
+    for rule in &config.automations {
+        if !is_valid_id(&rule.id) {
+            return Err(format!(
+                "Identifiant d'automatisation invalide : '{}'.",
+                rule.id
+            ));
+        }
+        if !seen_automations.insert(rule.id.as_str()) {
+            return Err(format!(
+                "Identifiant d'automatisation en doublon : '{}'.",
+                rule.id
+            ));
+        }
+        if rule.name.trim().is_empty() || rule.name.len() > 100 {
+            return Err(format!(
+                "Nom d'automatisation invalide pour '{}' (1 à 100 caractères requis).",
+                rule.id
+            ));
+        }
+        if !valid_trigger_kinds.contains(&rule.trigger.kind.as_str()) {
+            return Err(format!(
+                "Type de déclencheur inconnu '{}' dans '{}'.",
+                rule.trigger.kind, rule.name
+            ));
+        }
+        for action in &rule.actions {
+            if !valid_action_kinds.contains(&action.kind.as_str()) {
+                return Err(format!(
+                    "Type d'action inconnu '{}' dans '{}'.",
+                    action.kind, rule.name
+                ));
+            }
+        }
+    }
+
+    let valid_shortcut_actions = [
+        "toggle_entity",
+        "toggle_group",
+        "run_scene",
+        "toggle_window",
+    ];
+    let mut seen_shortcuts = HashSet::new();
+    let mut seen_accelerators = HashSet::new();
+    for shortcut in &config.shortcuts {
+        if !is_valid_id(&shortcut.id) {
+            return Err(format!(
+                "Identifiant de raccourci invalide : '{}'.",
+                shortcut.id
+            ));
+        }
+        if !seen_shortcuts.insert(shortcut.id.as_str()) {
+            return Err(format!(
+                "Identifiant de raccourci en doublon : '{}'.",
+                shortcut.id
+            ));
+        }
+        let accel = shortcut.accelerator.trim();
+        if accel.is_empty() || accel.len() > 64 {
+            return Err(format!(
+                "Combinaison de touches invalide pour le raccourci '{}'.",
+                shortcut.id
+            ));
+        }
+        if shortcut.enabled && !seen_accelerators.insert(accel.to_ascii_lowercase()) {
+            return Err(format!("Raccourci clavier en doublon : '{accel}'."));
+        }
+        if !valid_shortcut_actions.contains(&shortcut.action_type.as_str()) {
+            return Err(format!(
+                "Type d'action de raccourci inconnu : '{}'.",
+                shortcut.action_type
+            ));
+        }
+        if shortcut.action_type != "toggle_window"
+            && shortcut
+                .target_id
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+        {
+            return Err(format!(
+                "Cible manquante pour le raccourci '{}'.",
+                shortcut.id
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+pub fn parse_and_validate_config_bytes(bytes: &[u8]) -> Result<AetherPortableConfig, String> {
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(format!(
+            "Fichier trop volumineux ({} octets, maximum autorisé : {} octets).",
+            bytes.len(),
+            MAX_IMPORT_BYTES
+        ));
+    }
+    let config: AetherPortableConfig = serde_json::from_slice(bytes)
+        .map_err(|e| format!("Format JSON de configuration invalide : {e}"))?;
+    validate_portable_config(&config)?;
+    Ok(config)
+}
+
+pub fn serialize_portable_config(config: &AetherPortableConfig) -> Result<Vec<u8>, String> {
+    validate_portable_config(config)?;
+    let mut json = serde_json::to_string_pretty(config)
+        .map_err(|e| format!("Erreur de sérialisation JSON : {e}"))?;
+    json.push('\n');
+    Ok(json.into_bytes())
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Impossible de créer le dossier parent : {e}"))?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config");
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+
+    let mut file = fs::File::create(&tmp_path)
+        .map_err(|e| format!("Impossible de créer le fichier temporaire : {e}"))?;
+    file.write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            format!("Erreur lors de l'écriture du fichier : {e}")
+        })?;
+    drop(file);
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Impossible de remplacer le fichier cible : {err}"));
+    }
+
+    Ok(())
+}
+
+pub fn load_config_from_path(path: &Path) -> Result<AetherPortableConfig, String> {
+    if !path.exists() {
+        return Ok(AetherPortableConfig::default());
+    }
+    let bytes =
+        fs::read(path).map_err(|e| format!("Impossible de lire la configuration locale : {e}"))?;
+    parse_and_validate_config_bytes(&bytes)
+}
+
+pub fn save_config_to_path(path: &Path, config: &AetherPortableConfig) -> Result<(), String> {
+    let bytes = serialize_portable_config(config)?;
+    atomic_write(path, &bytes)
+}
+
+pub fn export_config_to_path(
+    source_path: &Path,
+    export_path: &Path,
+) -> Result<ConfigSummary, String> {
+    let config = load_config_from_path(source_path)?;
+    let bytes = serialize_portable_config(&config)?;
+    atomic_write(export_path, &bytes)?;
+    Ok(ConfigSummary::from(&config))
+}
+
+pub fn import_config_from_path(
+    import_path: &Path,
+    target_path: &Path,
+) -> Result<AetherPortableConfig, String> {
+    let metadata = fs::metadata(import_path)
+        .map_err(|e| format!("Impossible d'accéder au fichier sélectionné : {e}"))?;
+    if metadata.len() as usize > MAX_IMPORT_BYTES {
+        return Err(format!(
+            "Fichier trop volumineux ({} octets, maximum autorisé : {} octets).",
+            metadata.len(),
+            MAX_IMPORT_BYTES
+        ));
+    }
+    let bytes = fs::read(import_path)
+        .map_err(|e| format!("Impossible de lire le fichier d'import : {e}"))?;
+    let config = parse_and_validate_config_bytes(&bytes)?;
+    save_config_to_path(target_path, &config)?;
+    Ok(config)
+}
+
+fn app_config_file_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("Impossible de résoudre le dossier de configuration : {e}"))?;
+    Ok(dir.join(CONFIG_FILE_NAME))
+}
+
+#[tauri::command]
+pub fn get_portable_config(app: AppHandle) -> Result<AetherPortableConfig, String> {
+    let path = app_config_file_path(&app)?;
+    load_config_from_path(&path)
+}
+
+#[tauri::command]
+pub fn save_portable_config(
+    app: AppHandle,
+    config: AetherPortableConfig,
+) -> Result<ConfigSummary, String> {
+    let path = app_config_file_path(&app)?;
+    save_config_to_path(&path, &config)?;
+    Ok(ConfigSummary::from(&config))
+}
+
+#[tauri::command]
+pub async fn export_config_dialog(app: AppHandle) -> Result<ExportResult, String> {
+    let source_path = app_config_file_path(&app)?;
+    let app_clone = app.clone();
+
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        app_clone
+            .dialog()
+            .file()
+            .set_title("Exporter la configuration Aether")
+            .set_file_name(DEFAULT_EXPORT_FILE_NAME)
+            .add_filter("Configuration Aether (JSON)", &["json"])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| format!("Erreur de la boîte de dialogue d'export : {e}"))?;
+
+    let Some(file_path) = selected else {
+        return Ok(ExportResult {
+            cancelled: true,
+            file_path: None,
+            summary: None,
+        });
+    };
+
+    let dest = file_path
+        .into_path()
+        .map_err(|e| format!("Chemin de destination invalide : {e}"))?;
+    let summary = export_config_to_path(&source_path, &dest)?;
+
+    Ok(ExportResult {
+        cancelled: false,
+        file_path: Some(dest.to_string_lossy().into_owned()),
+        summary: Some(summary),
+    })
+}
+
+#[tauri::command]
+pub async fn import_config_dialog(app: AppHandle) -> Result<ImportResult, String> {
+    let target_path = app_config_file_path(&app)?;
+    let app_clone = app.clone();
+
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        app_clone
+            .dialog()
+            .file()
+            .set_title("Importer une configuration Aether")
+            .add_filter("Configuration Aether (JSON)", &["json"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| format!("Erreur de la boîte de dialogue d'import : {e}"))?;
+
+    let Some(file_path) = selected else {
+        return Ok(ImportResult {
+            cancelled: true,
+            file_path: None,
+            config: None,
+            summary: None,
+        });
+    };
+
+    let src = file_path
+        .into_path()
+        .map_err(|e| format!("Chemin de fichier invalide : {e}"))?;
+    let config = import_config_from_path(&src, &target_path)?;
+    let summary = ConfigSummary::from(&config);
+
+    Ok(ImportResult {
+        cancelled: false,
+        file_path: Some(src.to_string_lossy().into_owned()),
+        config: Some(config),
+        summary: Some(summary),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("aether-test-{name}-{nanos}"));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn sample_config() -> AetherPortableConfig {
+        AetherPortableConfig {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            home_assistant_url: Some("http://localhost:8123".to_string()),
+            favorites: vec![
+                "light.bureau_govee".to_string(),
+                "switch.prise_meross".to_string(),
+            ],
+            groups: vec![DeviceGroup {
+                id: "grp-bureau".to_string(),
+                name: "Bureau".to_string(),
+                icon: Some("lamp".to_string()),
+                color: Some("#38bdf8".to_string()),
+                entity_ids: vec![
+                    "light.bureau_govee".to_string(),
+                    "light.plafond_yeelight".to_string(),
+                    "switch.prise_meross".to_string(),
+                ],
+            }],
+            scenes: vec![Scene {
+                id: "scene-gaming".to_string(),
+                name: "Ambiance Gaming".to_string(),
+                icon: Some("gamepad".to_string()),
+                actions: vec![SceneAction {
+                    entity_id: "light.bureau_govee".to_string(),
+                    state: "on".to_string(),
+                    brightness: Some(200),
+                    color_temp_kelvin: None,
+                    rgb_color: Some([120, 40, 255]),
+                }],
+            }],
+            automations: vec![AutomationRule {
+                id: "auto-nuit".to_string(),
+                name: "Extinction nocturne".to_string(),
+                enabled: true,
+                trigger: AutomationTrigger {
+                    kind: "time".to_string(),
+                    time: Some("23:30".to_string()),
+                    entity_id: None,
+                    to_state: None,
+                    event: None,
+                },
+                conditions: vec![],
+                actions: vec![AutomationAction {
+                    kind: "group_set".to_string(),
+                    target_id: Some("grp-bureau".to_string()),
+                    state: Some("off".to_string()),
+                    brightness: None,
+                    rgb_color: None,
+                    delay_seconds: None,
+                }],
+            }],
+            shortcuts: vec![ShortcutBinding {
+                id: "sc-bureau".to_string(),
+                accelerator: "Ctrl+Alt+L".to_string(),
+                action_type: "toggle_group".to_string(),
+                target_id: Some("grp-bureau".to_string()),
+                enabled: true,
+            }],
+        }
+    }
+
+    #[test]
+    fn export_and_reimport_roundtrip_restores_full_config_without_secrets() {
+        let dir = unique_temp_dir("roundtrip");
+        let source = dir.join("local-a.json");
+        let exported = dir.join("backup.json");
+        let target = dir.join("local-b.json");
+
+        let original = sample_config();
+        save_config_to_path(&source, &original).expect("save source");
+
+        let summary = export_config_to_path(&source, &exported).expect("export");
+        assert_eq!(summary.favorites_count, 2);
+        assert_eq!(summary.groups_count, 1);
+        assert_eq!(summary.scenes_count, 1);
+        assert_eq!(summary.automations_count, 1);
+        assert_eq!(summary.shortcuts_count, 1);
+
+        let raw_export = fs::read_to_string(&exported).expect("read exported json");
+        assert!(!raw_export.to_ascii_lowercase().contains("token"));
+        assert!(!raw_export.to_ascii_lowercase().contains("password"));
+
+        let restored = import_config_from_path(&exported, &target).expect("import");
+        assert_eq!(restored, original);
+
+        let reloaded = load_config_from_path(&target).expect("reload");
+        assert_eq!(reloaded, original);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_rejects_unknown_secret_fields() {
+        let payload = br#"{
+            "schemaVersion": 1,
+            "homeAssistantUrl": "http://localhost:8123",
+            "homeAssistantToken": "eyJ-secret-should-be-rejected",
+            "favorites": [],
+            "groups": [],
+            "scenes": [],
+            "automations": [],
+            "shortcuts": []
+        }"#;
+
+        let err = parse_and_validate_config_bytes(payload).expect_err("must reject unknown field");
+        assert!(err.contains("Format JSON de configuration invalide"));
+    }
+
+    #[test]
+    fn import_rejects_invalid_schema_version() {
+        let payload = br#"{
+            "schemaVersion": 99,
+            "favorites": [],
+            "groups": [],
+            "scenes": [],
+            "automations": [],
+            "shortcuts": []
+        }"#;
+
+        let err = parse_and_validate_config_bytes(payload).expect_err("must reject bad version");
+        assert!(err.contains("Version de schéma non supportée"));
+    }
+
+    #[test]
+    fn import_rejects_url_with_embedded_credentials() {
+        let mut cfg = sample_config();
+        cfg.home_assistant_url = Some("http://user:pass@localhost:8123".to_string());
+        let err = validate_portable_config(&cfg).expect_err("must reject credentials in URL");
+        assert!(err.contains("identifiants"));
+    }
+
+    #[test]
+    fn import_rejects_duplicate_shortcuts_and_invalid_entity_id() {
+        let mut cfg = sample_config();
+        cfg.shortcuts.push(ShortcutBinding {
+            id: "sc-dup".to_string(),
+            accelerator: "ctrl+alt+l".to_string(),
+            action_type: "toggle_window".to_string(),
+            target_id: None,
+            enabled: true,
+        });
+        let err = validate_portable_config(&cfg).expect_err("must reject duplicate accelerator");
+        assert!(err.contains("doublon"));
+
+        let mut cfg2 = sample_config();
+        cfg2.favorites.push("INVALID ENTITY".to_string());
+        let err2 = validate_portable_config(&cfg2).expect_err("must reject invalid entity_id");
+        assert!(err2.contains("favori invalide"));
+    }
+
+    #[test]
+    fn atomic_write_overwrites_existing_file_cleanly() {
+        let dir = unique_temp_dir("overwrite");
+        let file = dir.join("config.json");
+
+        let first = AetherPortableConfig::default();
+        save_config_to_path(&file, &first).expect("first write");
+
+        let second = sample_config();
+        save_config_to_path(&file, &second).expect("second write");
+
+        let loaded = load_config_from_path(&file).expect("load overwritten");
+        assert_eq!(loaded, second);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
