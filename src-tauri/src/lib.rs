@@ -1,5 +1,8 @@
 mod config;
 mod ha;
+mod tray;
+
+use tauri_plugin_autostart::MacosLauncher;
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -11,6 +14,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .setup(|app| {
+            tray::setup_tray(app)?;
+            Ok(())
+        })
+        .on_window_event(tray::handle_window_event)
         .invoke_handler(tauri::generate_handler![
             greet,
             config::get_portable_config,
@@ -24,6 +36,10 @@ pub fn run() {
             ha::test_ha_connection,
             ha::call_ha_service,
             ha::get_ha_states,
+            tray::get_system_settings,
+            tray::set_minimize_to_tray,
+            tray::set_autostart_enabled,
+            tray::refresh_tray_menu,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

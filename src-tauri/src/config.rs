@@ -11,6 +11,25 @@ pub const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
 const CONFIG_FILE_NAME: &str = "portable-config.json";
 const DEFAULT_EXPORT_FILE_NAME: &str = "aether-config.json";
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SystemPreferences {
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for SystemPreferences {
+    fn default() -> Self {
+        Self {
+            minimize_to_tray: true,
+        }
+    }
+}
+
 /// Configuration portable d'Aether.
 /// Par sécurité, aucun secret (ex. token Home Assistant) ne fait partie de cette structure.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +38,8 @@ pub struct AetherPortableConfig {
     pub schema_version: u32,
     #[serde(default)]
     pub home_assistant_url: Option<String>,
+    #[serde(default)]
+    pub system: SystemPreferences,
     #[serde(default)]
     pub favorites: Vec<String>,
     #[serde(default)]
@@ -36,6 +57,7 @@ impl Default for AetherPortableConfig {
         Self {
             schema_version: CURRENT_SCHEMA_VERSION,
             home_assistant_url: None,
+            system: SystemPreferences::default(),
             favorites: Vec::new(),
             groups: Vec::new(),
             scenes: Vec::new(),
@@ -538,6 +560,20 @@ pub(crate) fn sync_home_assistant_url(app: &AppHandle, url: &str) -> Result<(), 
     save_config_to_path(&path, &cfg)
 }
 
+pub(crate) fn load_current_config(app: &AppHandle) -> AetherPortableConfig {
+    app_config_file_path(app)
+        .ok()
+        .and_then(|path| load_config_from_path(&path).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn set_minimize_to_tray_in_config(app: &AppHandle, enabled: bool) -> Result<(), String> {
+    let path = app_config_file_path(app)?;
+    let mut cfg = load_config_from_path(&path).unwrap_or_default();
+    cfg.system.minimize_to_tray = enabled;
+    save_config_to_path(&path, &cfg)
+}
+
 #[tauri::command]
 pub fn get_portable_config(app: AppHandle) -> Result<AetherPortableConfig, String> {
     let path = app_config_file_path(&app)?;
@@ -551,6 +587,8 @@ pub fn save_portable_config(
 ) -> Result<ConfigSummary, String> {
     let path = app_config_file_path(&app)?;
     save_config_to_path(&path, &config)?;
+    crate::tray::sync_minimize_to_tray_state(&app, config.system.minimize_to_tray);
+    let _ = crate::tray::rebuild_tray_menu(&app);
     Ok(ConfigSummary::from(&config))
 }
 
@@ -620,6 +658,8 @@ pub async fn import_config_dialog(app: AppHandle) -> Result<ImportResult, String
         .into_path()
         .map_err(|e| format!("Chemin de fichier invalide : {e}"))?;
     let config = import_config_from_path(&src, &target_path)?;
+    crate::tray::sync_minimize_to_tray_state(&app, config.system.minimize_to_tray);
+    let _ = crate::tray::rebuild_tray_menu(&app);
     let summary = ConfigSummary::from(&config);
 
     Ok(ImportResult {
@@ -649,6 +689,7 @@ mod tests {
         AetherPortableConfig {
             schema_version: CURRENT_SCHEMA_VERSION,
             home_assistant_url: Some("http://localhost:8123".to_string()),
+            system: SystemPreferences::default(),
             favorites: vec![
                 "light.bureau_govee".to_string(),
                 "switch.prise_meross".to_string(),
