@@ -43,15 +43,17 @@ cd src-tauri
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+cargo audit
 ```
 
-### Configuration GitHub recommandée (`main` + auto-merge)
+### Sécurité & CI GitHub (`main` + auto-merge)
 
-Le workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) valide automatiquement chaque Pull Request (`checks`, `workflows`, `dependency-review`).
+- **[`.github/workflows/ci.yml`](.github/workflows/ci.yml)** : `checks` (build TS/Vite, ESLint, `npm audit`, `cargo fmt/clippy/test/audit`), `gitleaks` (anti-secrets), `workflows` (Zizmor) et `dependency-review`.
+- **[`.github/workflows/codeql.yml`](.github/workflows/codeql.yml)** : analyse SAST CodeQL (`javascript-typescript`, `rust`, `actions`).
+- **[`.github/dependabot.yml`](.github/dependabot.yml)** : mises à jour hebdomadaires groupées avec cooldown de 7 jours (`github-actions`, `npm`, `cargo`, `docker-compose`).
+- **GitHub Security** : *Secret Scanning*, *Push Protection*, *Vulnerability Alerts* et *Dependabot Security Updates* activés.
 
 Pour activer le flux **PR → CI verte → auto-merge** sur `main` :
 1. **Settings → General → Pull Requests** : cocher **Allow auto-merge** et **Automatically delete head branches**.
-2. **Settings → Branches** (ou **Rulesets**) sur `main` :
-   - Activer **Require status checks to pass before merging** et ajouter les checks requis : `checks`, `workflows`, `dependency-review`.
-   - Optionnel : activer **Require branches to be up to date before merging**.
+2. **Settings → Branches** sur `main` : activer **Require status checks to pass before merging** (`checks`, `gitleaks`, `workflows`, `dependency-review`).
 3. Sur une Pull Request : activer l'auto-merge via l'interface GitHub ou `gh pr merge --auto --squash`.
