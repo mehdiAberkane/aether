@@ -57,3 +57,28 @@ Pour activer le flux **PR → CI verte → auto-merge** sur `main` :
 1. **Settings → General → Pull Requests** : cocher **Allow auto-merge** et **Automatically delete head branches**.
 2. **Settings → Branches** sur `main` : activer **Require status checks to pass before merging** (`checks`, `gitleaks`, `workflows`, `dependency-review`).
 3. Sur une Pull Request : activer l'auto-merge via l'interface GitHub ou `gh pr merge --auto --squash`.
+
+### Publication d'une release Windows (`.exe` / `.msi`)
+
+Le workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) se déclenche sur tout tag `vX.Y.Z` : il relance d'abord toute la CI (`ci.yml`), compile les installeurs Windows (NSIS `.exe` et `.msi`), calcule `SHA256SUMS.txt` et publie la GitHub Release.
+
+Procédure pour publier une nouvelle version :
+
+```powershell
+# 1. Synchroniser la version dans package.json, src-tauri/Cargo.toml et src-tauri/tauri.conf.json
+npm run release:bump -- 0.2.0
+
+# 2. Mettre à jour Cargo.lock et vérifier la cohérence
+cargo check --manifest-path src-tauri/Cargo.toml
+npm run release:check
+
+# 3. Commiter (via PR sur main) puis créer et pousser le tag une fois fusionné sur main
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+Pour vérifier l'intégrité d'un installeur téléchargé sous Windows :
+
+```powershell
+Get-FileHash .\Aether_0.2.0_x64-setup.exe -Algorithm SHA256
+```

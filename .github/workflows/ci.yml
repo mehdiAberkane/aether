@@ -1,4 +1,4 @@
-# Vérifie chaque push sur main et chaque pull request :
+# Vérifie chaque push sur main, chaque pull request et chaque workflow de release :
 # build TypeScript/Vite, lint ESLint, audit npm, formatage/Clippy/tests/audit Rust,
 # scan anti-secrets Gitleaks, revue de dépendances et audit statique Zizmor.
 # Les actions externes sont épinglées par SHA de commit (mises à jour via Dependabot).
@@ -8,13 +8,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'workflow_call' }}
 
 jobs:
   checks:
@@ -38,6 +39,9 @@ jobs:
           workspaces: src-tauri -> target
 
       - run: npm ci --ignore-scripts
+
+      - name: Vérification de synchronisation des versions
+        run: npm run release:check
 
       - name: Build frontend (TypeScript + Vite)
         run: npm run build
@@ -68,6 +72,7 @@ jobs:
           cargo audit
 
   gitleaks:
+    if: github.event_name != 'workflow_call'
     runs-on: ubuntu-latest
     permissions:
       contents: read
