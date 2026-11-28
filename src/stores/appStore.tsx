@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { getPortableConfig, savePortableConfig } from "../services/configService";
 import {
   callHaService,
@@ -17,6 +18,7 @@ import {
   saveHaCredentials,
 } from "../services/haService";
 import { HaWebSocketClient } from "../services/haWebSocket";
+import type { TrayActionPayload } from "../services/systemService";
 import type { AetherPortableConfig } from "../types/config";
 import type { HaArea, HaCredentialsStatus, HaEntity } from "../types/ha";
 import type {
@@ -379,6 +381,69 @@ export function AppProvider({ children }: { children: ReactNode }) {
       wsClientRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    let unlisten: (() => void) | null = null;
+    let active = true;
+
+    void listen<TrayActionPayload>("aether:tray-action", (event) => {
+      const payload = event.payload;
+      const cfg = portableConfigRef.current;
+
+      if (payload.actionType === "toggle_group") {
+        const group = cfg.groups.find((g) => g.id === payload.targetId);
+        if (!group || group.entityIds.length === 0) return;
+        const anyOn = group.entityIds.some((id) => {
+          const ent = entitiesRef.current[id];
+          return ent ? isEntityActive(ent) : false;
+        });
+        const service = anyOn ? "turn_off" : "turn_on";
+        void Promise.allSettled(
+          group.entityIds.map((entityId) =>
+            callService(getEntityDomain(entityId), service, {
+              entity_id: entityId,
+            }),
+          ),
+        );
+      } else if (payload.actionType === "run_scene") {
+        const scene = cfg.scenes.find((s) => s.id === payload.targetId);
+        if (!scene) return;
+        void Promise.allSettled(
+          scene.actions.map((action) => {
+            const domain = getEntityDomain(action.entityId);
+            const service = action.state === "on" ? "turn_on" : "turn_off";
+            const data: Record<string, unknown> = { entity_id: action.entityId };
+            if (action.state === "on") {
+              if (typeof action.brightness === "number") {
+                data.brightness = action.brightness;
+              }
+              if (typeof action.colorTempKelvin === "number") {
+                data.color_temp_kelvin = action.colorTempKelvin;
+              }
+              if (Array.isArray(action.rgbColor)) {
+                data.rgb_color = action.rgbColor;
+              }
+            }
+            return callService(domain, service, data);
+          }),
+        );
+      }
+    }).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [callService]);
 
   useEffect(() => {
     void refreshPortableConfig();

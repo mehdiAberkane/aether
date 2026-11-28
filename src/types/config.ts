@@ -63,9 +63,14 @@ export interface ShortcutBinding {
   enabled: boolean;
 }
 
+export interface SystemPreferences {
+  minimizeToTray: boolean;
+}
+
 export interface AetherPortableConfig {
   schemaVersion: number;
   homeAssistantUrl?: string | null;
+  system?: SystemPreferences;
   favorites: string[];
   groups: DeviceGroup[];
   scenes: Scene[];
