@@ -17,7 +17,8 @@ interface NavItem {
 }
 
 export function Sidebar() {
-  const { activePage, setActivePage, portableConfig } = useAppStore();
+  const { activePage, setActivePage, portableConfig, appVersion, updateState } =
+    useAppStore();
 
   const items: NavItem[] = [
     {
@@ -106,6 +107,12 @@ export function Sidebar() {
                   {item.count}
                 </span>
               )}
+              {item.id === "settings" && updateState.availableUpdate && (
+                <span
+                  className="ml-2 h-2 w-2 shrink-0 rounded-full bg-sky-400"
+                  title={`Mise à jour v${updateState.availableUpdate.version} disponible`}
+                />
+              )}
             </button>
           );
         })}
@@ -114,7 +121,7 @@ export function Sidebar() {
       <div className="border-t border-slate-800/80 px-4 py-3.5">
         <div className="flex items-center justify-between text-xs text-slate-500">
           <span>Aether Desktop</span>
-          <span className="font-mono text-slate-400">v0.1.0</span>
+          <span className="font-mono text-slate-400">v{appVersion}</span>
         </div>
         <p className="mt-1 truncate text-[11px] text-slate-500">
           {portableConfig.homeAssistantUrl || "Home Assistant non configuré"}
