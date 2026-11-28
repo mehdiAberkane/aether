@@ -1,4 +1,5 @@
 mod config;
+mod ha;
 
 #[tauri::command]
 fn greet(name: &str) -> String {
@@ -16,6 +17,13 @@ pub fn run() {
             config::save_portable_config,
             config::export_config_dialog,
             config::import_config_dialog,
+            ha::get_ha_credentials_status,
+            ha::get_ha_ws_credentials,
+            ha::save_ha_credentials,
+            ha::clear_ha_credentials,
+            ha::test_ha_connection,
+            ha::call_ha_service,
+            ha::get_ha_states,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

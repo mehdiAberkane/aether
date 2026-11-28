@@ -1,52 +1,100 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ArrowRight,
-  Keyboard,
+  Cpu,
+  Home,
   Layers,
   Lightbulb,
   PlugZap,
-  Star,
+  Power,
   Zap,
 } from "lucide-react";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Modal } from "../components/ui/Modal";
-import { Slider } from "../components/ui/Slider";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import { useAppStore } from "../stores/appStore";
 
 export function DashboardPage() {
-  const { setActivePage, portableConfig, haStatus, searchQuery, pushToast } =
-    useAppStore();
-  const [previewBrightness, setPreviewBrightness] = useState(75);
+  const {
+    setActivePage,
+    portableConfig,
+    haStatus,
+    haVersion,
+    entities,
+    areas,
+    searchQuery,
+    callService,
+  } = useAppStore();
   const [guideOpen, setGuideOpen] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  const entityList = useMemo(() => Object.values(entities), [entities]);
+  const controllableEntities = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return entityList
+      .filter((e) => {
+        const domain = e.entity_id.split(".")[0];
+        if (domain !== "light" && domain !== "switch") return false;
+        if (!q) return true;
+        const name = (e.attributes.friendly_name ?? e.entity_id).toLowerCase();
+        return name.includes(q) || e.entity_id.toLowerCase().includes(q);
+      })
+      .sort((a, b) => {
+        if (a.state === "on" && b.state !== "on") return -1;
+        if (a.state !== "on" && b.state === "on") return 1;
+        const na = a.attributes.friendly_name ?? a.entity_id;
+        const nb = b.attributes.friendly_name ?? b.entity_id;
+        return na.localeCompare(nb);
+      });
+  }, [entityList, searchQuery]);
+
+  const activeCount = useMemo(
+    () => controllableEntities.filter((e) => e.state === "on").length,
+    [controllableEntities],
+  );
 
   const summaryCards = [
     {
-      label: "Favoris épinglés",
-      value: portableConfig.favorites.length,
-      icon: Star,
-      accent: "text-amber-400 bg-amber-500/10 border-amber-500/20",
-    },
-    {
-      label: "Groupes actifs",
-      value: portableConfig.groups.length,
-      icon: Layers,
+      label: "Entités synchronisées",
+      value: entityList.length,
+      icon: Cpu,
       accent: "text-sky-400 bg-sky-500/10 border-sky-500/20",
     },
     {
-      label: "Scènes & Logiques",
-      value: portableConfig.scenes.length + portableConfig.automations.length,
-      icon: Zap,
-      accent: "text-violet-400 bg-violet-500/10 border-violet-500/20",
+      label: "Lumières / Prises allumées",
+      value: activeCount,
+      icon: Lightbulb,
+      accent: "text-amber-400 bg-amber-500/10 border-amber-500/20",
     },
     {
-      label: "Raccourcis globaux",
-      value: portableConfig.shortcuts.length,
-      icon: Keyboard,
+      label: "Pièces détectées",
+      value: Object.keys(areas).length,
+      icon: Home,
       accent: "text-emerald-400 bg-emerald-500/10 border-emerald-500/20",
     },
+    {
+      label: "Groupes & Automatisations",
+      value:
+        portableConfig.groups.length +
+        portableConfig.scenes.length +
+        portableConfig.automations.length,
+      icon: Layers,
+      accent: "text-violet-400 bg-violet-500/10 border-violet-500/20",
+    },
   ];
+
+  async function handleQuickToggle(entityId: string) {
+    const domain = entityId.split(".")[0];
+    setTogglingId(entityId);
+    try {
+      await callService(domain, "toggle", { entity_id: entityId });
+    } catch {
+      // Le toast d'erreur est déjà affiché par callService.
+    } finally {
+      setTogglingId(null);
+    }
+  }
 
   return (
     <>
@@ -75,28 +123,17 @@ export function DashboardPage() {
         })}
       </div>
 
-      {searchQuery.trim() !== "" && (
-        <Card className="border-sky-500/30 bg-sky-500/5 p-4">
-          <p className="text-sm text-sky-200">
-            Filtre actif :{" "}
-            <span className="font-semibold">« {searchQuery} »</span> — les
-            appareils Home Assistant filtrés apparaîtront ici dès la connexion
-            active.
-          </p>
-        </Card>
-      )}
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+      {haStatus !== "connected" ? (
         <Card
-          className="lg:col-span-2"
-          title="Connexion à Home Assistant"
-          subtitle="Reliez Aether à votre instance Home Assistant locale pour piloter toutes vos marques (Govee, Tuya/Smart Life, Yeelight, Meross, SmartThings, SwitchBot)."
+          title="Connecter Home Assistant"
+          subtitle="Reliez Aether à votre instance Home Assistant locale pour piloter toutes vos marques en temps réel."
           action={
             <StatusBadge
-              tone={haStatus === "connected" ? "success" : "warning"}
+              tone={haStatus === "reconnecting" ? "warning" : "danger"}
               dot
+              pulse={haStatus === "reconnecting"}
             >
-              {haStatus === "connected" ? "Prêt" : "En attente"}
+              {haStatus === "reconnecting" ? "Reconnexion..." : "Non connecté"}
             </StatusBadge>
           }
         >
@@ -117,7 +154,7 @@ export function DashboardPage() {
                 onClick={() => setActivePage("settings")}
                 leftIcon={<ArrowRight className="h-4 w-4" />}
               >
-                Ouvrir les paramètres
+                Configurer dans Paramètres
               </Button>
               <Button variant="secondary" onClick={() => setGuideOpen(true)}>
                 Guide rapide
@@ -125,45 +162,72 @@ export function DashboardPage() {
             </div>
           </div>
         </Card>
-
+      ) : (
         <Card
-          title="Aperçu du contrôle lumière"
-          subtitle="Composants interactifs prêts pour vos ampoules"
+          title="Appareils pilotables (temps réel)"
+          subtitle={`Home Assistant ${haVersion ? `v${haVersion}` : ""} synchronisé via WebSocket — cliquez sur un appareil pour tester le pilotage REST.`}
+          action={
+            <StatusBadge tone="success" dot>
+              {controllableEntities.length} lumière(s) / prise(s)
+            </StatusBadge>
+          }
         >
-          <div className="flex flex-col gap-4">
-            <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-3">
-              <div className="flex items-center gap-2.5">
-                <Lightbulb className="h-4 w-4 text-amber-400" />
-                <span className="text-sm font-medium text-slate-200">
-                  Éclairage bureau
-                </span>
-              </div>
-              <StatusBadge tone="info">Démo</StatusBadge>
+          {controllableEntities.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 px-6 py-10 text-center">
+              <Zap className="h-6 w-6 text-sky-400" />
+              <p className="mt-3 text-sm font-medium text-slate-200">
+                {searchQuery
+                  ? `Aucun appareil ne correspond à « ${searchQuery} »`
+                  : "Aucune lumière ou prise détectée pour le moment"}
+              </p>
+              <p className="mt-1 text-xs text-slate-400">
+                Ajoutez vos intégrations (Tuya, Govee, Yeelight, Meross…) dans
+                Home Assistant pour les voir apparaître instantanément ici.
+              </p>
             </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {controllableEntities.slice(0, 12).map((entity) => {
+                const isOn = entity.state === "on";
+                const isUnavailable = entity.state === "unavailable";
+                const label = entity.attributes.friendly_name ?? entity.entity_id;
 
-            <Slider
-              id="demo-brightness"
-              label="Luminosité"
-              value={previewBrightness}
-              onChange={setPreviewBrightness}
-            />
-
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() =>
-                pushToast({
-                  severity: "info",
-                  title: "Notification Aether",
-                  description: `Luminosité de démonstration réglée à ${previewBrightness} %.`,
-                })
-              }
-            >
-              Tester une notification
-            </Button>
-          </div>
+                return (
+                  <button
+                    key={entity.entity_id}
+                    type="button"
+                    disabled={isUnavailable || togglingId === entity.entity_id}
+                    onClick={() => void handleQuickToggle(entity.entity_id)}
+                    className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
+                      isOn
+                        ? "border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/15"
+                        : "border-slate-800 bg-slate-950/60 hover:border-slate-700 hover:bg-slate-900/90"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-slate-100">
+                        {label}
+                      </p>
+                      <p className="truncate font-mono text-[11px] text-slate-400">
+                        {entity.entity_id}
+                      </p>
+                    </div>
+                    <span
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
+                        isOn
+                          ? "border-sky-400/50 bg-sky-500/20 text-sky-300"
+                          : "border-slate-700 bg-slate-800/80 text-slate-400"
+                      }`}
+                    >
+                      <Power className="h-4 w-4" />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </Card>
-      </div>
+      )}
 
       <Modal
         open={guideOpen}
@@ -189,9 +253,9 @@ export function DashboardPage() {
             votre profil Home Assistant et renseignez-le dans les Paramètres.
           </li>
           <li>
-            Créez vos <strong>groupes multi-marques</strong>, vos{" "}
-            <strong>scènes / logiques</strong> et vos{" "}
-            <strong>raccourcis clavier globaux</strong>.
+            Testez la connexion puis cliquez sur{" "}
+            <strong>Enregistrer et connecter</strong> : tous vos appareils se
+            synchronisent en temps réel.
           </li>
         </ol>
       </Modal>
