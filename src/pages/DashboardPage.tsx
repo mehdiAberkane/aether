@@ -3,17 +3,29 @@ import {
   ArrowRight,
   Cpu,
   Home,
-  Layers,
+  LayoutGrid,
   Lightbulb,
   PlugZap,
-  Power,
+  SlidersHorizontal,
+  Star,
   Zap,
 } from "lucide-react";
+import { DeviceCard } from "../components/devices/DeviceCard";
+import { LightControlModal } from "../components/devices/LightControlModal";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Modal } from "../components/ui/Modal";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import { useAppStore } from "../stores/appStore";
+import type { HaEntity } from "../types/ha";
+import {
+  ENTITY_CATEGORIES,
+  getEntityCategory,
+  getEntityName,
+  isEntityActive,
+  isEntityUnavailable,
+  type EntityCategory,
+} from "../utils/haEntities";
 
 export function DashboardPage() {
   const {
@@ -23,36 +35,140 @@ export function DashboardPage() {
     haVersion,
     entities,
     areas,
+    entityAreaMap,
     searchQuery,
-    callService,
   } = useAppStore();
+
   const [guideOpen, setGuideOpen] = useState(false);
-  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [category, setCategory] = useState<EntityCategory>("all");
+  const [onlyActive, setOnlyActive] = useState(false);
+  const [selectedAreaId, setSelectedAreaId] = useState<string>("all");
+  const [groupByArea, setGroupByArea] = useState(false);
+  const [activeLightId, setActiveLightId] = useState<string | null>(null);
 
   const entityList = useMemo(() => Object.values(entities), [entities]);
-  const controllableEntities = useMemo(() => {
+  const favoriteSet = useMemo(
+    () => new Set(portableConfig.favorites),
+    [portableConfig.favorites],
+  );
+  const areaList = useMemo(
+    () => Object.values(areas).sort((a, b) => a.name.localeCompare(b.name)),
+    [areas],
+  );
+
+  const categoryCounts = useMemo(() => {
+    const counts: Record<EntityCategory, number> = {
+      all: entityList.length,
+      lights: 0,
+      switches: 0,
+      sensors: 0,
+      media: 0,
+      climate: 0,
+      other: 0,
+    };
+    for (const entity of entityList) {
+      counts[getEntityCategory(entity.entity_id)] += 1;
+    }
+    return counts;
+  }, [entityList]);
+
+  const totalActiveCount = useMemo(
+    () =>
+      entityList.filter((e) => !isEntityUnavailable(e) && isEntityActive(e))
+        .length,
+    [entityList],
+  );
+
+  const filteredEntities = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+
     return entityList
-      .filter((e) => {
-        const domain = e.entity_id.split(".")[0];
-        if (domain !== "light" && domain !== "switch") return false;
+      .filter((entity) => {
+        if (category !== "all" && getEntityCategory(entity.entity_id) !== category) {
+          return false;
+        }
+        if (onlyActive && (isEntityUnavailable(entity) || !isEntityActive(entity))) {
+          return false;
+        }
+        const areaId = entityAreaMap[entity.entity_id];
+        if (selectedAreaId === "__none__" && areaId) {
+          return false;
+        }
+        if (
+          selectedAreaId !== "all" &&
+          selectedAreaId !== "__none__" &&
+          areaId !== selectedAreaId
+        ) {
+          return false;
+        }
         if (!q) return true;
-        const name = (e.attributes.friendly_name ?? e.entity_id).toLowerCase();
-        return name.includes(q) || e.entity_id.toLowerCase().includes(q);
+        const name = getEntityName(entity).toLowerCase();
+        const areaName = areaId ? (areas[areaId]?.name.toLowerCase() ?? "") : "";
+        return (
+          name.includes(q) ||
+          entity.entity_id.toLowerCase().includes(q) ||
+          areaName.includes(q)
+        );
       })
       .sort((a, b) => {
-        if (a.state === "on" && b.state !== "on") return -1;
-        if (a.state !== "on" && b.state === "on") return 1;
-        const na = a.attributes.friendly_name ?? a.entity_id;
-        const nb = b.attributes.friendly_name ?? b.entity_id;
-        return na.localeCompare(nb);
-      });
-  }, [entityList, searchQuery]);
+        const aUnavail = isEntityUnavailable(a);
+        const bUnavail = isEntityUnavailable(b);
+        if (aUnavail !== bUnavail) return aUnavail ? 1 : -1;
 
-  const activeCount = useMemo(
-    () => controllableEntities.filter((e) => e.state === "on").length,
-    [controllableEntities],
+        const aActive = isEntityActive(a);
+        const bActive = isEntityActive(b);
+        if (aActive !== bActive) return aActive ? -1 : 1;
+
+        return getEntityName(a).localeCompare(getEntityName(b));
+      });
+  }, [
+    entityList,
+    category,
+    onlyActive,
+    selectedAreaId,
+    searchQuery,
+    entityAreaMap,
+    areas,
+  ]);
+
+  const favoriteEntities = useMemo(
+    () =>
+      portableConfig.favorites
+        .map((id) => entities[id])
+        .filter((e): e is HaEntity => Boolean(e))
+        .filter((e) => {
+          const q = searchQuery.trim().toLowerCase();
+          if (!q) return true;
+          return (
+            getEntityName(e).toLowerCase().includes(q) ||
+            e.entity_id.toLowerCase().includes(q)
+          );
+        }),
+    [portableConfig.favorites, entities, searchQuery],
   );
+
+  const groupedByArea = useMemo(() => {
+    if (!groupByArea) return null;
+    const buckets = new Map<string, { label: string; items: HaEntity[] }>();
+    for (const entity of filteredEntities) {
+      const areaId = entityAreaMap[entity.entity_id];
+      const key = areaId ?? "__none__";
+      const label = areaId ? (areas[areaId]?.name ?? "Sans pièce") : "Sans pièce";
+      const bucket = buckets.get(key);
+      if (bucket) {
+        bucket.items.push(entity);
+      } else {
+        buckets.set(key, { label, items: [entity] });
+      }
+    }
+    return Array.from(buckets.entries()).sort(([ka, a], [kb, b]) => {
+      if (ka === "__none__") return 1;
+      if (kb === "__none__") return -1;
+      return a.label.localeCompare(b.label);
+    });
+  }, [groupByArea, filteredEntities, entityAreaMap, areas]);
+
+  const activeLightEntity = activeLightId ? (entities[activeLightId] ?? null) : null;
 
   const summaryCards = [
     {
@@ -62,38 +178,43 @@ export function DashboardPage() {
       accent: "text-sky-400 bg-sky-500/10 border-sky-500/20",
     },
     {
-      label: "Lumières / Prises allumées",
-      value: activeCount,
+      label: "Appareils actifs",
+      value: totalActiveCount,
       icon: Lightbulb,
       accent: "text-amber-400 bg-amber-500/10 border-amber-500/20",
     },
     {
+      label: "Favoris épinglés",
+      value: portableConfig.favorites.length,
+      icon: Star,
+      accent: "text-yellow-300 bg-yellow-500/10 border-yellow-500/20",
+    },
+    {
       label: "Pièces détectées",
-      value: Object.keys(areas).length,
+      value: areaList.length,
       icon: Home,
       accent: "text-emerald-400 bg-emerald-500/10 border-emerald-500/20",
     },
-    {
-      label: "Groupes & Automatisations",
-      value:
-        portableConfig.groups.length +
-        portableConfig.scenes.length +
-        portableConfig.automations.length,
-      icon: Layers,
-      accent: "text-violet-400 bg-violet-500/10 border-violet-500/20",
-    },
   ];
 
-  async function handleQuickToggle(entityId: string) {
-    const domain = entityId.split(".")[0];
-    setTogglingId(entityId);
-    try {
-      await callService(domain, "toggle", { entity_id: entityId });
-    } catch {
-      // Le toast d'erreur est déjà affiché par callService.
-    } finally {
-      setTogglingId(null);
-    }
+  function renderGrid(items: HaEntity[]) {
+    return (
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
+        {items.map((entity) => {
+          const areaId = entityAreaMap[entity.entity_id];
+          const areaName = areaId ? areas[areaId]?.name : undefined;
+          return (
+            <DeviceCard
+              key={entity.entity_id}
+              entity={entity}
+              areaName={areaName}
+              isFavorite={favoriteSet.has(entity.entity_id)}
+              onOpenLightControl={(e) => setActiveLightId(e.entity_id)}
+            />
+          );
+        })}
+      </div>
+    );
   }
 
   return (
@@ -163,71 +284,163 @@ export function DashboardPage() {
           </div>
         </Card>
       ) : (
-        <Card
-          title="Appareils pilotables (temps réel)"
-          subtitle={`Home Assistant ${haVersion ? `v${haVersion}` : ""} synchronisé via WebSocket — cliquez sur un appareil pour tester le pilotage REST.`}
-          action={
-            <StatusBadge tone="success" dot>
-              {controllableEntities.length} lumière(s) / prise(s)
-            </StatusBadge>
-          }
-        >
-          {controllableEntities.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 px-6 py-10 text-center">
-              <Zap className="h-6 w-6 text-sky-400" />
-              <p className="mt-3 text-sm font-medium text-slate-200">
-                {searchQuery
-                  ? `Aucun appareil ne correspond à « ${searchQuery} »`
-                  : "Aucune lumière ou prise détectée pour le moment"}
-              </p>
-              <p className="mt-1 text-xs text-slate-400">
-                Ajoutez vos intégrations (Tuya, Govee, Yeelight, Meross…) dans
-                Home Assistant pour les voir apparaître instantanément ici.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {controllableEntities.slice(0, 12).map((entity) => {
-                const isOn = entity.state === "on";
-                const isUnavailable = entity.state === "unavailable";
-                const label = entity.attributes.friendly_name ?? entity.entity_id;
+        <>
+          {favoriteEntities.length > 0 && (
+            <section className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                  <Star className="h-4 w-4 text-amber-400" fill="currentColor" />
+                  <span>Favoris épinglés</span>
+                </h2>
+                <StatusBadge tone="info">{favoriteEntities.length}</StatusBadge>
+              </div>
+              {renderGrid(favoriteEntities)}
+            </section>
+          )}
 
-                return (
+          <Card className="p-4">
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {ENTITY_CATEGORIES.map((cat) => {
+                    const active = category === cat.id;
+                    const count = categoryCounts[cat.id];
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setCategory(cat.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                          active
+                            ? "bg-sky-500 text-slate-950 font-semibold"
+                            : "bg-slate-800/80 text-slate-300 hover:bg-slate-700/80 hover:text-slate-100"
+                        }`}
+                      >
+                        <span>{cat.label}</span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.2 text-[10px] ${
+                            active
+                              ? "bg-slate-950/20 text-slate-950"
+                              : "bg-slate-950/60 text-slate-400"
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
                   <button
-                    key={entity.entity_id}
                     type="button"
-                    disabled={isUnavailable || togglingId === entity.entity_id}
-                    onClick={() => void handleQuickToggle(entity.entity_id)}
-                    className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
-                      isOn
-                        ? "border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/15"
-                        : "border-slate-800 bg-slate-950/60 hover:border-slate-700 hover:bg-slate-900/90"
+                    onClick={() => setOnlyActive((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                      onlyActive
+                        ? "border-amber-400/50 bg-amber-500/15 text-amber-200"
+                        : "border-slate-700/80 bg-slate-900/80 text-slate-300 hover:border-slate-600"
                     }`}
                   >
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium text-slate-100">
-                        {label}
-                      </p>
-                      <p className="truncate font-mono text-[11px] text-slate-400">
-                        {entity.entity_id}
-                      </p>
-                    </div>
-                    <span
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border ${
-                        isOn
-                          ? "border-sky-400/50 bg-sky-500/20 text-sky-300"
-                          : "border-slate-700 bg-slate-800/80 text-slate-400"
-                      }`}
-                    >
-                      <Power className="h-4 w-4" />
-                    </span>
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>{onlyActive ? "Allumés uniquement" : "Tous les états"}</span>
                   </button>
-                );
-              })}
+
+                  {areaList.length > 0 && (
+                    <>
+                      <select
+                        value={selectedAreaId}
+                        onChange={(e) => setSelectedAreaId(e.target.value)}
+                        aria-label="Filtrer par pièce"
+                        className="h-8 rounded-xl border border-slate-700/80 bg-slate-900/90 px-2.5 text-xs text-slate-200 outline-none focus:border-sky-500"
+                      >
+                        <option value="all">Toutes les pièces</option>
+                        {areaList.map((area) => (
+                          <option key={area.area_id} value={area.area_id}>
+                            {area.name}
+                          </option>
+                        ))}
+                        <option value="__none__">Sans pièce</option>
+                      </select>
+
+                      <button
+                        type="button"
+                        onClick={() => setGroupByArea((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                          groupByArea
+                            ? "border-sky-400/50 bg-sky-500/15 text-sky-200"
+                            : "border-slate-700/80 bg-slate-900/80 text-slate-300 hover:border-slate-600"
+                        }`}
+                      >
+                        <LayoutGrid className="h-3.5 w-3.5" />
+                        <span>Par pièce</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-xs text-slate-400">
+                <span>
+                  {filteredEntities.length} appareil(s) affiché(s)
+                  {haVersion ? ` · Home Assistant v${haVersion}` : ""}
+                </span>
+                {(category !== "all" ||
+                  onlyActive ||
+                  selectedAreaId !== "all") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCategory("all");
+                      setOnlyActive(false);
+                      setSelectedAreaId("all");
+                    }}
+                    className="text-sky-400 hover:text-sky-300 cursor-pointer"
+                  >
+                    Réinitialiser les filtres
+                  </button>
+                )}
+              </div>
             </div>
+          </Card>
+
+          {filteredEntities.length === 0 ? (
+            <Card>
+              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 px-6 py-12 text-center">
+                <Zap className="h-6 w-6 text-sky-400" />
+                <p className="mt-3 text-sm font-medium text-slate-200">
+                  Aucun appareil trouvé avec les filtres actuels
+                </p>
+                <p className="mt-1 text-xs text-slate-400">
+                  Essayez d&apos;élargir la recherche ou de basculer sur « Tous
+                  les états ».
+                </p>
+              </div>
+            </Card>
+          ) : groupedByArea ? (
+            <div className="flex flex-col gap-6">
+              {groupedByArea.map(([key, group]) => (
+                <section key={key} className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between">
+                    <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-200">
+                      <Home className="h-4 w-4 text-sky-400" />
+                      <span>{group.label}</span>
+                    </h2>
+                    <StatusBadge tone="neutral">{group.items.length}</StatusBadge>
+                  </div>
+                  {renderGrid(group.items)}
+                </section>
+              ))}
+            </div>
+          ) : (
+            renderGrid(filteredEntities)
           )}
-        </Card>
+        </>
       )}
+
+      <LightControlModal
+        entity={activeLightEntity}
+        onClose={() => setActiveLightId(null)}
+      />
 
       <Modal
         open={guideOpen}
