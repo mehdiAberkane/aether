@@ -58,9 +58,14 @@ Pour activer le flux **PR → CI verte → auto-merge** sur `main` :
 2. **Settings → Branches** sur `main` : activer **Require status checks to pass before merging** (`checks`, `gitleaks`, `workflows`, `dependency-review`).
 3. Sur une Pull Request : activer l'auto-merge via l'interface GitHub ou `gh pr merge --auto --squash`.
 
-### Publication d'une release Windows (`.exe` / `.msi`)
+### Publication d'une release Windows (`.exe` / `.msi`) & mises à jour signées
 
-Le workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) se déclenche sur tout tag `vX.Y.Z` : il relance d'abord toute la CI (`ci.yml`), compile les installeurs Windows (NSIS `.exe` et `.msi`), calcule `SHA256SUMS.txt` et publie la GitHub Release.
+Le workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) se déclenche sur tout tag `vX.Y.Z` :
+- il relance d'abord toute la CI (`ci.yml`) ;
+- il compile le frontend et Rust **sans** la clé de signature, puis empaquette et signe les installeurs Windows (**NSIS `.exe`** et **MSI `.msi`**) avec la clé Minisign stockée exclusivement dans l'environnement GitHub **`release`** (restreint aux tags `v*.*.*`) ;
+- il génère `latest.json` (manifeste pour `tauri-plugin-updater`) et `SHA256SUMS.txt`, puis publie la **GitHub Release**.
+
+Aether vérifie automatiquement les mises à jour signées au démarrage (et sur demande dans **Paramètres → Mises à jour**) et rejette toute mise à jour non signée ou altérée grâce à la clé publique embarquée dans `src-tauri/tauri.conf.json`.
 
 Procédure pour publier une nouvelle version :
 

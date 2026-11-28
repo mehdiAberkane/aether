@@ -19,6 +19,15 @@ import {
 } from "../services/haService";
 import { HaWebSocketClient } from "../services/haWebSocket";
 import type { TrayActionPayload } from "../services/systemService";
+import {
+  INITIAL_UPDATE_STATE,
+  checkForAppUpdate,
+  downloadAndInstallAppUpdate,
+  getAppVersion,
+  relaunchApp,
+  type PendingUpdateHandle,
+  type UpdateState,
+} from "../services/updaterService";
 import type { AetherPortableConfig } from "../types/config";
 import type { HaArea, HaCredentialsStatus, HaEntity } from "../types/ha";
 import type {
@@ -63,6 +72,11 @@ interface AppContextValue {
   setActivePage: (page: NavPageId) => void;
   searchQuery: string;
   setSearchQuery: (query: string) => void;
+  appVersion: string;
+  updateState: UpdateState;
+  checkForUpdates: (manual?: boolean) => Promise<void>;
+  installAvailableUpdate: () => Promise<void>;
+  dismissUpdateBanner: () => void;
   haStatus: HaConnectionStatus;
   haVersion: string | null;
   haError: string | null;
@@ -99,6 +113,9 @@ function isTauriRuntime(): boolean {
 export function AppProvider({ children }: { children: ReactNode }) {
   const [activePage, setActivePage] = useState<NavPageId>("dashboard");
   const [searchQuery, setSearchQuery] = useState("");
+  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [updateState, setUpdateState] =
+    useState<UpdateState>(INITIAL_UPDATE_STATE);
   const [haStatus, setHaStatus] = useState<HaConnectionStatus>("disconnected");
   const [haVersion, setHaVersion] = useState<string | null>(null);
   const [haError, setHaError] = useState<string | null>(null);
@@ -116,6 +133,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const wsClientRef = useRef<HaWebSocketClient | null>(null);
   const portableConfigRef = useRef<AetherPortableConfig>(portableConfig);
   const entitiesRef = useRef<Record<string, HaEntity>>(entities);
+  const updateHandleRef = useRef<PendingUpdateHandle | null>(null);
 
   useEffect(() => {
     portableConfigRef.current = portableConfig;
@@ -148,6 +166,168 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [],
   );
+
+  const dismissUpdateBanner = useCallback(() => {
+    setUpdateState((prev) => ({ ...prev, bannerDismissed: true }));
+  }, []);
+
+  const checkForUpdates = useCallback(
+    async (manual = false) => {
+      if (!isTauriRuntime()) {
+        if (manual) {
+          pushToast({
+            severity: "info",
+            title: "Mises à jour indisponibles dans le navigateur",
+            description: "Utilisez l'application Windows Aether pour vérifier les mises à jour.",
+          });
+        }
+        return;
+      }
+
+      setUpdateState((prev) => ({
+        ...prev,
+        status: "checking",
+        error: null,
+      }));
+
+      try {
+        const update = await checkForAppUpdate();
+        const checkedAt = new Date().toISOString();
+
+        if (update) {
+          if (updateHandleRef.current && updateHandleRef.current !== update) {
+            void updateHandleRef.current.close().catch(() => {});
+          }
+          updateHandleRef.current = update;
+          setUpdateState({
+            status: "available",
+            availableUpdate: {
+              version: update.version,
+              currentVersion: update.currentVersion,
+              date: update.date,
+              body: update.body,
+            },
+            downloadedBytes: 0,
+            totalBytes: null,
+            progressPercent: null,
+            error: null,
+            lastCheckedAt: checkedAt,
+            bannerDismissed: false,
+          });
+          pushToast({
+            severity: "info",
+            title: `Mise à jour v${update.version} disponible`,
+            description: "Ouvrez Paramètres pour consulter les notes de version et installer.",
+            durationMs: 6500,
+          });
+        } else {
+          setUpdateState((prev) => ({
+            ...prev,
+            status: "up-to-date",
+            availableUpdate: null,
+            error: null,
+            lastCheckedAt: checkedAt,
+          }));
+          if (manual) {
+            pushToast({
+              severity: "success",
+              title: "Aether est à jour",
+              description: `Vous utilisez déjà la dernière version disponible.`,
+            });
+          }
+        }
+      } catch (err: unknown) {
+        const msg = String(err);
+        if (manual) {
+          setUpdateState((prev) => ({
+            ...prev,
+            status: "error",
+            error: msg,
+            lastCheckedAt: new Date().toISOString(),
+          }));
+          pushToast({
+            severity: "error",
+            title: "Impossible de vérifier les mises à jour",
+            description: msg,
+          });
+        } else {
+          // Vérification silencieuse au démarrage : ne pas bloquer ni déranger hors ligne.
+          setUpdateState((prev) => ({
+            ...prev,
+            status: prev.availableUpdate ? "available" : "idle",
+          }));
+        }
+      }
+    },
+    [pushToast],
+  );
+
+  const installAvailableUpdate = useCallback(async () => {
+    const handle = updateHandleRef.current;
+    if (!handle) {
+      return;
+    }
+
+    setUpdateState((prev) => ({
+      ...prev,
+      status: "downloading",
+      downloadedBytes: 0,
+      totalBytes: null,
+      progressPercent: 0,
+      error: null,
+    }));
+
+    let downloaded = 0;
+    let total: number | null = null;
+
+    try {
+      await downloadAndInstallAppUpdate(handle, (event) => {
+        if (event.event === "Started") {
+          total = event.data.contentLength ?? null;
+          downloaded = 0;
+          setUpdateState((prev) => ({
+            ...prev,
+            status: "downloading",
+            downloadedBytes: 0,
+            totalBytes: total,
+            progressPercent: 0,
+          }));
+        } else if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          const pct =
+            total && total > 0
+              ? Math.min(100, Math.round((downloaded / total) * 100))
+              : null;
+          setUpdateState((prev) => ({
+            ...prev,
+            downloadedBytes: downloaded,
+            totalBytes: total,
+            progressPercent: pct,
+          }));
+        } else if (event.event === "Finished") {
+          setUpdateState((prev) => ({
+            ...prev,
+            status: "installing",
+            progressPercent: 100,
+          }));
+        }
+      });
+
+      await relaunchApp();
+    } catch (err: unknown) {
+      const msg = String(err);
+      setUpdateState((prev) => ({
+        ...prev,
+        status: "error",
+        error: msg,
+      }));
+      pushToast({
+        severity: "error",
+        title: "Échec de l'installation de la mise à jour",
+        description: msg,
+      });
+    }
+  }, [pushToast]);
 
   const disconnectHa = useCallback(() => {
     if (wsClientRef.current) {
@@ -379,6 +559,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       timers.clear();
       wsClientRef.current?.disconnect();
       wsClientRef.current = null;
+      if (updateHandleRef.current) {
+        void updateHandleRef.current.close().catch(() => {});
+        updateHandleRef.current = null;
+      }
     };
   }, []);
 
@@ -451,6 +635,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return;
     }
     let cancelled = false;
+
+    void getAppVersion()
+      .then((ver) => {
+        if (!cancelled) setAppVersion(ver);
+      })
+      .catch(() => {});
+
     getHaCredentialsStatus()
       .then((status) => {
         if (cancelled) return;
@@ -464,10 +655,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setHaError(String(err));
         }
       });
+
+    // Vérification discrète des mises à jour après le démarrage (non bloquante).
+    const updateTimer = window.setTimeout(() => {
+      if (!cancelled) {
+        void checkForUpdates(false);
+      }
+    }, 2500);
+
     return () => {
       cancelled = true;
+      window.clearTimeout(updateTimer);
     };
-  }, [refreshPortableConfig, connectHa]);
+  }, [refreshPortableConfig, connectHa, checkForUpdates]);
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -475,6 +675,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setActivePage,
       searchQuery,
       setSearchQuery,
+      appVersion,
+      updateState,
+      checkForUpdates,
+      installAvailableUpdate,
+      dismissUpdateBanner,
       haStatus,
       haVersion,
       haError,
@@ -500,6 +705,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [
       activePage,
       searchQuery,
+      appVersion,
+      updateState,
+      checkForUpdates,
+      installAvailableUpdate,
+      dismissUpdateBanner,
       haStatus,
       haVersion,
       haError,
