@@ -1,15 +1,11 @@
-import { useEffect, useState } from "react";
-import {
-  exportConfigDialog,
-  getPortableConfig,
-  importConfigDialog,
-} from "../services/configService";
+import { useState } from "react";
+import { Download, ShieldCheck, Upload } from "lucide-react";
+import { exportConfigDialog, importConfigDialog } from "../services/configService";
+import { useAppStore } from "../stores/appStore";
 import type { AetherPortableConfig } from "../types/config";
-
-interface FeedbackState {
-  kind: "success" | "error" | "info";
-  message: string;
-}
+import { Button } from "./ui/Button";
+import { Card } from "./ui/Card";
+import { StatusBadge } from "./ui/StatusBadge";
 
 interface ConfigBackupSectionProps {
   onConfigImported?: (config: AetherPortableConfig) => void;
@@ -18,46 +14,27 @@ interface ConfigBackupSectionProps {
 export function ConfigBackupSection({
   onConfigImported,
 }: ConfigBackupSectionProps) {
-  const [config, setConfig] = useState<AetherPortableConfig | null>(null);
+  const { portableConfig, setPortableConfig, pushToast } = useAppStore();
   const [busy, setBusy] = useState<"export" | "import" | null>(null);
-  const [feedback, setFeedback] = useState<FeedbackState | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    getPortableConfig()
-      .then((loaded) => {
-        if (active) setConfig(loaded);
-      })
-      .catch((err: unknown) => {
-        if (active) {
-          setFeedback({
-            kind: "error",
-            message: `Impossible de charger la configuration locale : ${String(err)}`,
-          });
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   async function handleExport() {
     setBusy("export");
-    setFeedback(null);
     try {
       const result = await exportConfigDialog();
       if (result.cancelled) {
-        setFeedback({ kind: "info", message: "Export annulé." });
+        pushToast({ severity: "info", title: "Export annulé" });
         return;
       }
-      setFeedback({
-        kind: "success",
-        message: `Configuration exportée vers ${result.filePath ?? "le fichier sélectionné"} (jeton Home Assistant exclu).`,
+      pushToast({
+        severity: "success",
+        title: "Configuration exportée",
+        description: `Fichier enregistré (${result.filePath ?? "JSON"}) sans aucun jeton Home Assistant.`,
       });
     } catch (err: unknown) {
-      setFeedback({
-        kind: "error",
-        message: `Échec de l'export : ${String(err)}`,
+      pushToast({
+        severity: "error",
+        title: "Échec de l'export",
+        description: String(err),
       });
     } finally {
       setBusy(null);
@@ -66,98 +43,97 @@ export function ConfigBackupSection({
 
   async function handleImport() {
     setBusy("import");
-    setFeedback(null);
     try {
       const result = await importConfigDialog();
       if (result.cancelled) {
-        setFeedback({ kind: "info", message: "Import annulé." });
+        pushToast({ severity: "info", title: "Import annulé" });
         return;
       }
       if (result.config) {
-        setConfig(result.config);
+        setPortableConfig(result.config);
         onConfigImported?.(result.config);
       }
       const s = result.summary;
       const details = s
         ? `${s.groupsCount} groupe(s), ${s.scenesCount} scène(s), ${s.automationsCount} logique(s), ${s.shortcutsCount} raccourci(s), ${s.favoritesCount} favori(s).`
         : "Configuration restaurée.";
-      setFeedback({
-        kind: "success",
-        message: `Import réussi depuis ${result.filePath ?? "le fichier sélectionné"} — ${details}`,
+      pushToast({
+        severity: "success",
+        title: "Configuration importée",
+        description: details,
       });
     } catch (err: unknown) {
-      setFeedback({
-        kind: "error",
-        message: `Échec de l'import : ${String(err)}`,
+      pushToast({
+        severity: "error",
+        title: "Échec de l'import",
+        description: String(err),
       });
     } finally {
       setBusy(null);
     }
   }
 
+  const stats = [
+    { label: "Favoris", value: portableConfig.favorites.length },
+    { label: "Groupes", value: portableConfig.groups.length },
+    { label: "Scènes", value: portableConfig.scenes.length },
+    { label: "Logiques", value: portableConfig.automations.length },
+    { label: "Raccourcis", value: portableConfig.shortcuts.length },
+  ];
+
   return (
-    <section className="backup-card" aria-label="Sauvegarde portable de la configuration">
-      <div className="backup-header">
-        <div>
-          <h2>Sauvegarde portable (Export / Import)</h2>
-          <p className="backup-subtitle">
-            Sauvegardez ou restaurez vos groupes, scènes, logiques, favoris et raccourcis au
-            format JSON. Par sécurité, le jeton Home Assistant n&apos;est jamais inclus dans
-            l&apos;export.
-          </p>
+    <Card
+      title="Sauvegarde portable (Export / Import)"
+      subtitle="Sauvegardez ou restaurez vos groupes, scènes, logiques, favoris et raccourcis au format JSON."
+      action={
+        <StatusBadge tone="info">
+          Schéma v{portableConfig.schemaVersion}
+        </StatusBadge>
+      }
+    >
+      <div className="flex flex-col gap-5">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          {stats.map((stat) => (
+            <div
+              key={stat.label}
+              className="rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-3"
+            >
+              <div className="text-xl font-bold text-slate-50">{stat.value}</div>
+              <div className="mt-0.5 text-xs text-slate-400">{stat.label}</div>
+            </div>
+          ))}
         </div>
-        <span className="backup-badge">Schéma v{config?.schemaVersion ?? 1}</span>
-      </div>
 
-      {config && (
-        <div className="backup-stats">
-          <div className="stat-pill">
-            <span className="stat-value">{config.favorites.length}</span>
-            <span className="stat-label">Favoris</span>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              variant="primary"
+              disabled={busy !== null}
+              onClick={handleExport}
+              leftIcon={<Download className="h-4 w-4" />}
+            >
+              {busy === "export"
+                ? "Export en cours..."
+                : "Exporter la configuration"}
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={busy !== null}
+              onClick={handleImport}
+              leftIcon={<Upload className="h-4 w-4" />}
+            >
+              {busy === "import"
+                ? "Import en cours..."
+                : "Importer une configuration"}
+            </Button>
           </div>
-          <div className="stat-pill">
-            <span className="stat-value">{config.groups.length}</span>
-            <span className="stat-label">Groupes</span>
-          </div>
-          <div className="stat-pill">
-            <span className="stat-value">{config.scenes.length}</span>
-            <span className="stat-label">Scènes</span>
-          </div>
-          <div className="stat-pill">
-            <span className="stat-value">{config.automations.length}</span>
-            <span className="stat-label">Logiques</span>
-          </div>
-          <div className="stat-pill">
-            <span className="stat-value">{config.shortcuts.length}</span>
-            <span className="stat-label">Raccourcis</span>
+
+          <div className="flex items-center gap-1.5 text-xs text-slate-400">
+            <ShieldCheck className="h-4 w-4 text-emerald-400" />
+            <span>Jeton Home Assistant exclu par sécurité</span>
           </div>
         </div>
-      )}
-
-      <div className="backup-actions">
-        <button
-          type="button"
-          className="btn-primary"
-          disabled={busy !== null}
-          onClick={handleExport}
-        >
-          {busy === "export" ? "Export en cours..." : "Exporter la configuration"}
-        </button>
-        <button
-          type="button"
-          className="btn-secondary"
-          disabled={busy !== null}
-          onClick={handleImport}
-        >
-          {busy === "import" ? "Import en cours..." : "Importer une configuration"}
-        </button>
       </div>
-
-      {feedback && (
-        <p className={`backup-feedback backup-feedback--${feedback.kind}`} role="status">
-          {feedback.message}
-        </p>
-      )}
-    </section>
+    </Card>
   );
 }
