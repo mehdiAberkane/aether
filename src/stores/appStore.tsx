@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { getPortableConfig } from "../services/configService";
+import { getPortableConfig, savePortableConfig } from "../services/configService";
 import {
   callHaService,
   clearHaCredentials,
@@ -25,6 +25,7 @@ import type {
   ToastMessage,
   ToastSeverity,
 } from "../types/navigation";
+import { getEntityDomain, isEntityActive } from "../utils/haEntities";
 
 const DEFAULT_PORTABLE_CONFIG: AetherPortableConfig = {
   schemaVersion: 1,
@@ -49,6 +50,12 @@ interface PushToastInput {
   durationMs?: number;
 }
 
+export interface LightStateUpdate {
+  brightness?: number;
+  color_temp_kelvin?: number;
+  rgb_color?: [number, number, number];
+}
+
 interface AppContextValue {
   activePage: NavPageId;
   setActivePage: (page: NavPageId) => void;
@@ -70,6 +77,9 @@ interface AppContextValue {
     service: string,
     serviceData?: Record<string, unknown>,
   ) => Promise<unknown>;
+  toggleEntity: (entity: HaEntity) => Promise<void>;
+  setLightState: (entityId: string, update: LightStateUpdate) => Promise<void>;
+  toggleFavorite: (entityId: string) => Promise<void>;
   portableConfig: AetherPortableConfig;
   setPortableConfig: (config: AetherPortableConfig) => void;
   refreshPortableConfig: () => Promise<void>;
@@ -102,6 +112,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const timersRef = useRef<Map<string, number>>(new Map());
   const wsClientRef = useRef<HaWebSocketClient | null>(null);
+  const portableConfigRef = useRef<AetherPortableConfig>(portableConfig);
+  const entitiesRef = useRef<Record<string, HaEntity>>(entities);
+
+  useEffect(() => {
+    portableConfigRef.current = portableConfig;
+  }, [portableConfig]);
+
+  useEffect(() => {
+    entitiesRef.current = entities;
+  }, [entities]);
 
   const dismissToast = useCallback((id: string) => {
     const timer = timersRef.current.get(id);
@@ -243,6 +263,113 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [pushToast],
   );
 
+  const toggleEntity = useCallback(
+    async (entity: HaEntity) => {
+      const domain = getEntityDomain(entity.entity_id);
+      const currentlyActive = isEntityActive(entity);
+      const service = currentlyActive ? "turn_off" : "turn_on";
+      const optimisticState = currentlyActive ? "off" : "on";
+      const previous = entitiesRef.current[entity.entity_id];
+
+      setEntities((prev) => {
+        const cur = prev[entity.entity_id];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [entity.entity_id]: { ...cur, state: optimisticState },
+        };
+      });
+
+      try {
+        await callService(domain, service, { entity_id: entity.entity_id });
+      } catch {
+        if (previous) {
+          setEntities((prev) => ({
+            ...prev,
+            [entity.entity_id]: previous,
+          }));
+        }
+      }
+    },
+    [callService],
+  );
+
+  const setLightState = useCallback(
+    async (entityId: string, update: LightStateUpdate) => {
+      const previous = entitiesRef.current[entityId];
+
+      setEntities((prev) => {
+        const cur = prev[entityId];
+        if (!cur) return prev;
+        return {
+          ...prev,
+          [entityId]: {
+            ...cur,
+            state: "on",
+            attributes: {
+              ...cur.attributes,
+              ...(update.brightness !== undefined
+                ? { brightness: update.brightness }
+                : {}),
+              ...(update.color_temp_kelvin !== undefined
+                ? { color_temp_kelvin: update.color_temp_kelvin }
+                : {}),
+              ...(update.rgb_color !== undefined
+                ? { rgb_color: update.rgb_color }
+                : {}),
+            },
+          },
+        };
+      });
+
+      try {
+        await callService("light", "turn_on", {
+          entity_id: entityId,
+          ...update,
+        });
+      } catch {
+        if (previous) {
+          setEntities((prev) => ({
+            ...prev,
+            [entityId]: previous,
+          }));
+        }
+      }
+    },
+    [callService],
+  );
+
+  const toggleFavorite = useCallback(
+    async (entityId: string) => {
+      const prevConfig = portableConfigRef.current;
+      const exists = prevConfig.favorites.includes(entityId);
+      const nextFavorites = exists
+        ? prevConfig.favorites.filter((id) => id !== entityId)
+        : [...prevConfig.favorites, entityId];
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        favorites: nextFavorites,
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        return;
+      }
+
+      try {
+        await savePortableConfig(nextConfig);
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible d'enregistrer le favori",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
+
   useEffect(() => {
     const timers = timersRef.current;
     return () => {
@@ -295,6 +422,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       saveAndConnectHa,
       clearAndDisconnectHa,
       callService,
+      toggleEntity,
+      setLightState,
+      toggleFavorite,
       portableConfig,
       setPortableConfig,
       refreshPortableConfig,
@@ -317,6 +447,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       saveAndConnectHa,
       clearAndDisconnectHa,
       callService,
+      toggleEntity,
+      setLightState,
+      toggleFavorite,
       portableConfig,
       refreshPortableConfig,
       toasts,
