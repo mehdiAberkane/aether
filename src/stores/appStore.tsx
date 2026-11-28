@@ -9,7 +9,16 @@ import {
   type ReactNode,
 } from "react";
 import { getPortableConfig } from "../services/configService";
+import {
+  callHaService,
+  clearHaCredentials,
+  getHaCredentialsStatus,
+  getHaWsCredentials,
+  saveHaCredentials,
+} from "../services/haService";
+import { HaWebSocketClient } from "../services/haWebSocket";
 import type { AetherPortableConfig } from "../types/config";
+import type { HaArea, HaCredentialsStatus, HaEntity } from "../types/ha";
 import type {
   HaConnectionStatus,
   NavPageId,
@@ -27,6 +36,12 @@ const DEFAULT_PORTABLE_CONFIG: AetherPortableConfig = {
   shortcuts: [],
 };
 
+const DEFAULT_HA_CREDS_STATUS: HaCredentialsStatus = {
+  url: "http://localhost:8123",
+  hasToken: false,
+  tokenPreview: null,
+};
+
 interface PushToastInput {
   severity: ToastSeverity;
   title: string;
@@ -40,7 +55,21 @@ interface AppContextValue {
   searchQuery: string;
   setSearchQuery: (query: string) => void;
   haStatus: HaConnectionStatus;
-  setHaStatus: (status: HaConnectionStatus) => void;
+  haVersion: string | null;
+  haError: string | null;
+  haCredentialsStatus: HaCredentialsStatus;
+  entities: Record<string, HaEntity>;
+  areas: Record<string, HaArea>;
+  entityAreaMap: Record<string, string>;
+  connectHa: () => Promise<void>;
+  disconnectHa: () => void;
+  saveAndConnectHa: (url: string, token?: string) => Promise<HaCredentialsStatus>;
+  clearAndDisconnectHa: () => Promise<void>;
+  callService: (
+    domain: string,
+    service: string,
+    serviceData?: Record<string, unknown>,
+  ) => Promise<unknown>;
   portableConfig: AetherPortableConfig;
   setPortableConfig: (config: AetherPortableConfig) => void;
   refreshPortableConfig: () => Promise<void>;
@@ -59,11 +88,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [activePage, setActivePage] = useState<NavPageId>("dashboard");
   const [searchQuery, setSearchQuery] = useState("");
   const [haStatus, setHaStatus] = useState<HaConnectionStatus>("disconnected");
+  const [haVersion, setHaVersion] = useState<string | null>(null);
+  const [haError, setHaError] = useState<string | null>(null);
+  const [haCredentialsStatus, setHaCredentialsStatus] =
+    useState<HaCredentialsStatus>(DEFAULT_HA_CREDS_STATUS);
+  const [entities, setEntities] = useState<Record<string, HaEntity>>({});
+  const [areas, setAreas] = useState<Record<string, HaArea>>({});
+  const [entityAreaMap, setEntityAreaMap] = useState<Record<string, string>>({});
   const [portableConfig, setPortableConfig] = useState<AetherPortableConfig>(
     DEFAULT_PORTABLE_CONFIG,
   );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
   const timersRef = useRef<Map<string, number>>(new Map());
+  const wsClientRef = useRef<HaWebSocketClient | null>(null);
 
   const dismissToast = useCallback((id: string) => {
     const timer = timersRef.current.get(id);
@@ -89,12 +127,63 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  useEffect(() => {
-    const timers = timersRef.current;
-    return () => {
-      timers.forEach((timer) => window.clearTimeout(timer));
-      timers.clear();
-    };
+  const disconnectHa = useCallback(() => {
+    if (wsClientRef.current) {
+      wsClientRef.current.disconnect();
+      wsClientRef.current = null;
+    }
+    setHaStatus("disconnected");
+    setHaError(null);
+  }, []);
+
+  const connectHa = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    if (wsClientRef.current) {
+      wsClientRef.current.disconnect();
+      wsClientRef.current = null;
+    }
+
+    try {
+      const creds = await getHaWsCredentials();
+      if (!creds) {
+        setHaStatus("disconnected");
+        setHaError(null);
+        return;
+      }
+
+      const client = new HaWebSocketClient(creds.url, creds.token, {
+        onStatusChange: (status, errMsg) => {
+          setHaStatus(status);
+          setHaError(errMsg ?? null);
+        },
+        onVersion: (version) => {
+          setHaVersion(version);
+        },
+        onInitialData: (data) => {
+          setEntities(data.entities);
+          setAreas(data.areas);
+          setEntityAreaMap(data.entityAreaMap);
+        },
+        onEntityChanged: (entityId, newState) => {
+          setEntities((prev) => {
+            if (newState === null) {
+              const next = { ...prev };
+              delete next[entityId];
+              return next;
+            }
+            return { ...prev, [entityId]: newState };
+          });
+        },
+      });
+
+      wsClientRef.current = client;
+      client.connect();
+    } catch (err: unknown) {
+      setHaStatus("disconnected");
+      setHaError(String(err));
+    }
   }, []);
 
   const refreshPortableConfig = useCallback(async () => {
@@ -113,9 +202,80 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [pushToast]);
 
+  const saveAndConnectHa = useCallback(
+    async (url: string, token?: string): Promise<HaCredentialsStatus> => {
+      const status = await saveHaCredentials(url, token);
+      setHaCredentialsStatus(status);
+      setPortableConfig((prev) => ({ ...prev, homeAssistantUrl: status.url }));
+      await connectHa();
+      return status;
+    },
+    [connectHa],
+  );
+
+  const clearAndDisconnectHa = useCallback(async () => {
+    disconnectHa();
+    await clearHaCredentials();
+    setHaCredentialsStatus(DEFAULT_HA_CREDS_STATUS);
+    setHaVersion(null);
+    setEntities({});
+    setAreas({});
+    setEntityAreaMap({});
+  }, [disconnectHa]);
+
+  const callService = useCallback(
+    async (
+      domain: string,
+      service: string,
+      serviceData?: Record<string, unknown>,
+    ): Promise<unknown> => {
+      try {
+        return await callHaService(domain, service, serviceData);
+      } catch (err: unknown) {
+        pushToast({
+          severity: "error",
+          title: `Échec de l'action ${domain}.${service}`,
+          description: String(err),
+        });
+        throw err;
+      }
+    },
+    [pushToast],
+  );
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+      timers.clear();
+      wsClientRef.current?.disconnect();
+      wsClientRef.current = null;
+    };
+  }, []);
+
   useEffect(() => {
     void refreshPortableConfig();
-  }, [refreshPortableConfig]);
+    if (!isTauriRuntime()) {
+      return;
+    }
+    let cancelled = false;
+    getHaCredentialsStatus()
+      .then((status) => {
+        if (cancelled) return;
+        setHaCredentialsStatus(status);
+        if (status.hasToken) {
+          void connectHa();
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setHaError(String(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshPortableConfig, connectHa]);
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -124,7 +284,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       searchQuery,
       setSearchQuery,
       haStatus,
-      setHaStatus,
+      haVersion,
+      haError,
+      haCredentialsStatus,
+      entities,
+      areas,
+      entityAreaMap,
+      connectHa,
+      disconnectHa,
+      saveAndConnectHa,
+      clearAndDisconnectHa,
+      callService,
       portableConfig,
       setPortableConfig,
       refreshPortableConfig,
@@ -136,6 +306,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
       activePage,
       searchQuery,
       haStatus,
+      haVersion,
+      haError,
+      haCredentialsStatus,
+      entities,
+      areas,
+      entityAreaMap,
+      connectHa,
+      disconnectHa,
+      saveAndConnectHa,
+      clearAndDisconnectHa,
+      callService,
       portableConfig,
       refreshPortableConfig,
       toasts,

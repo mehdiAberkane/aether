@@ -450,7 +450,7 @@ pub fn serialize_portable_config(config: &AetherPortableConfig) -> Result<Vec<u8
     Ok(json.into_bytes())
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Impossible de créer le dossier parent : {e}"))?;
@@ -529,6 +529,13 @@ fn app_config_file_path(app: &AppHandle) -> Result<PathBuf, String> {
         .app_config_dir()
         .map_err(|e| format!("Impossible de résoudre le dossier de configuration : {e}"))?;
     Ok(dir.join(CONFIG_FILE_NAME))
+}
+
+pub(crate) fn sync_home_assistant_url(app: &AppHandle, url: &str) -> Result<(), String> {
+    let path = app_config_file_path(app)?;
+    let mut cfg = load_config_from_path(&path).unwrap_or_default();
+    cfg.home_assistant_url = Some(url.to_string());
+    save_config_to_path(&path, &cfg)
 }
 
 #[tauri::command]
