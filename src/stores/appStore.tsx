@@ -28,7 +28,7 @@ import {
   type PendingUpdateHandle,
   type UpdateState,
 } from "../services/updaterService";
-import type { AetherPortableConfig } from "../types/config";
+import type { AetherPortableConfig, DeviceGroup } from "../types/config";
 import type { HaArea, HaCredentialsStatus, HaEntity } from "../types/ha";
 import type {
   HaConnectionStatus,
@@ -96,6 +96,13 @@ interface AppContextValue {
   toggleEntity: (entity: HaEntity) => Promise<void>;
   setLightState: (entityId: string, update: LightStateUpdate) => Promise<void>;
   toggleFavorite: (entityId: string) => Promise<void>;
+  saveGroup: (group: DeviceGroup) => Promise<void>;
+  deleteGroup: (groupId: string) => Promise<void>;
+  toggleGroup: (groupId: string, forceState?: "on" | "off") => Promise<void>;
+  setGroupLightState: (
+    groupId: string,
+    update: LightStateUpdate,
+  ) => Promise<void>;
   portableConfig: AetherPortableConfig;
   setPortableConfig: (config: AetherPortableConfig) => void;
   refreshPortableConfig: () => Promise<void>;
@@ -552,6 +559,162 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [pushToast],
   );
 
+  const saveGroup = useCallback(
+    async (group: DeviceGroup) => {
+      const prevConfig = portableConfigRef.current;
+      const exists = prevConfig.groups.some((g) => g.id === group.id);
+      const nextGroups = exists
+        ? prevConfig.groups.map((g) => (g.id === group.id ? group : g))
+        : [...prevConfig.groups, group];
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        groups: nextGroups,
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        return;
+      }
+
+      try {
+        await savePortableConfig(nextConfig);
+        pushToast({
+          severity: "success",
+          title: exists ? "Groupe mis à jour" : "Groupe créé",
+          description: `« ${group.name} » (${group.entityIds.length} appareil(s)) enregistré.`,
+        });
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible d'enregistrer le groupe",
+          description: String(err),
+        });
+        throw err;
+      }
+    },
+    [pushToast],
+  );
+
+  const deleteGroup = useCallback(
+    async (groupId: string) => {
+      const prevConfig = portableConfigRef.current;
+      const target = prevConfig.groups.find((g) => g.id === groupId);
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        groups: prevConfig.groups.filter((g) => g.id !== groupId),
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        return;
+      }
+
+      try {
+        await savePortableConfig(nextConfig);
+        pushToast({
+          severity: "info",
+          title: "Groupe supprimé",
+          description: target ? `« ${target.name} » a été retiré.` : undefined,
+        });
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible de supprimer le groupe",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
+
+  const toggleGroup = useCallback(
+    async (groupId: string, forceState?: "on" | "off") => {
+      const group = portableConfigRef.current.groups.find(
+        (g) => g.id === groupId,
+      );
+      if (!group || group.entityIds.length === 0) return;
+
+      const anyActive = group.entityIds.some((id) => {
+        const ent = entitiesRef.current[id];
+        return ent ? isEntityActive(ent) : false;
+      });
+      const targetState = forceState ?? (anyActive ? "off" : "on");
+      const service = targetState === "on" ? "turn_on" : "turn_off";
+
+      setEntities((prev) => {
+        const next = { ...prev };
+        for (const entityId of group.entityIds) {
+          const cur = next[entityId];
+          if (cur) {
+            next[entityId] = { ...cur, state: targetState };
+          }
+        }
+        return next;
+      });
+
+      await Promise.allSettled(
+        group.entityIds.map((entityId) =>
+          callService(getEntityDomain(entityId), service, {
+            entity_id: entityId,
+          }),
+        ),
+      );
+    },
+    [callService],
+  );
+
+  const setGroupLightState = useCallback(
+    async (groupId: string, update: LightStateUpdate) => {
+      const group = portableConfigRef.current.groups.find(
+        (g) => g.id === groupId,
+      );
+      if (!group) return;
+
+      const lightIds = group.entityIds.filter(
+        (id) => getEntityDomain(id) === "light",
+      );
+      if (lightIds.length === 0) return;
+
+      setEntities((prev) => {
+        const next = { ...prev };
+        for (const entityId of lightIds) {
+          const cur = next[entityId];
+          if (cur) {
+            next[entityId] = {
+              ...cur,
+              state: "on",
+              attributes: {
+                ...cur.attributes,
+                ...(update.brightness !== undefined
+                  ? { brightness: update.brightness }
+                  : {}),
+                ...(update.color_temp_kelvin !== undefined
+                  ? { color_temp_kelvin: update.color_temp_kelvin }
+                  : {}),
+                ...(update.rgb_color !== undefined
+                  ? { rgb_color: update.rgb_color }
+                  : {}),
+              },
+            };
+          }
+        }
+        return next;
+      });
+
+      await Promise.allSettled(
+        lightIds.map((entityId) =>
+          callService("light", "turn_on", {
+            entity_id: entityId,
+            ...update,
+          }),
+        ),
+      );
+    },
+    [callService],
+  );
+
   useEffect(() => {
     const timers = timersRef.current;
     return () => {
@@ -695,6 +858,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleEntity,
       setLightState,
       toggleFavorite,
+      saveGroup,
+      deleteGroup,
+      toggleGroup,
+      setGroupLightState,
       portableConfig,
       setPortableConfig,
       refreshPortableConfig,
@@ -725,6 +892,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleEntity,
       setLightState,
       toggleFavorite,
+      saveGroup,
+      deleteGroup,
+      toggleGroup,
+      setGroupLightState,
       portableConfig,
       refreshPortableConfig,
       toasts,

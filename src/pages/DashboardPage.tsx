@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Cpu,
   Home,
+  Layers,
   LayoutGrid,
   Lightbulb,
   PlugZap,
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import { DeviceCard } from "../components/devices/DeviceCard";
 import { LightControlModal } from "../components/devices/LightControlModal";
+import { GroupCard } from "../components/groups/GroupCard";
 import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
 import { Modal } from "../components/ui/Modal";
@@ -285,6 +287,29 @@ export function DashboardPage() {
         </Card>
       ) : (
         <>
+          {portableConfig.groups.length > 0 && (
+            <section className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                  <Layers className="h-4 w-4 text-sky-400" />
+                  <span>Mes groupes</span>
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActivePage("groups")}
+                  className="text-xs font-medium text-sky-400 hover:text-sky-300 cursor-pointer"
+                >
+                  Gérer les groupes
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
+                {portableConfig.groups.map((group) => (
+                  <GroupCard key={group.id} group={group} compact />
+                ))}
+              </div>
+            </section>
+          )}
+
           {favoriteEntities.length > 0 && (
             <section className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
