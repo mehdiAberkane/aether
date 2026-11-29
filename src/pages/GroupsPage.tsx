@@ -1,60 +1,139 @@
-import { Layers } from "lucide-react";
+import { useState } from "react";
+import { Layers, Plus } from "lucide-react";
+import { GroupCard } from "../components/groups/GroupCard";
+import { GroupEditorModal } from "../components/groups/GroupEditorModal";
+import { Button } from "../components/ui/Button";
 import { Card } from "../components/ui/Card";
+import { Modal } from "../components/ui/Modal";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import { useAppStore } from "../stores/appStore";
+import type { DeviceGroup } from "../types/config";
 
 export function GroupsPage() {
-  const { portableConfig, searchQuery } = useAppStore();
+  const { portableConfig, searchQuery, saveGroup, deleteGroup } = useAppStore();
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<DeviceGroup | null>(null);
+  const [deletingGroup, setDeletingGroup] = useState<DeviceGroup | null>(null);
+
   const query = searchQuery.trim().toLowerCase();
   const groups = portableConfig.groups.filter((g) =>
     query ? g.name.toLowerCase().includes(query) : true,
   );
 
-  if (groups.length === 0) {
-    return (
-      <Card
-        title="Groupes personnalisés multi-marques"
-        subtitle="Combinez librement ampoules Govee, Yeelight, Tuya et prises Meross dans un même groupe."
-      >
-        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 px-6 py-12 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/10 text-sky-400">
-            <Layers className="h-6 w-6" />
-          </div>
-          <h3 className="mt-4 text-sm font-semibold text-slate-100">
-            {query
-              ? `Aucun groupe ne correspond à « ${searchQuery} »`
-              : "Aucun groupe configuré pour le moment"}
-          </h3>
-          <p className="mt-1 max-w-md text-xs text-slate-400">
-            La création et le pilotage unifié des groupes seront disponibles ici
-            (ou restaurés immédiatement via un import dans Paramètres).
-          </p>
-        </div>
-      </Card>
-    );
+  function openCreate() {
+    setEditingGroup(null);
+    setEditorOpen(true);
+  }
+
+  function openEdit(group: DeviceGroup) {
+    setEditingGroup(group);
+    setEditorOpen(true);
+  }
+
+  async function confirmDelete() {
+    if (!deletingGroup) return;
+    await deleteGroup(deletingGroup.id);
+    setDeletingGroup(null);
   }
 
   return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-      {groups.map((group) => (
-        <Card
-          key={group.id}
-          title={group.name}
-          action={
-            <StatusBadge tone="info">
-              {group.entityIds.length} appareil(s)
-            </StatusBadge>
-          }
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <StatusBadge tone="info">
+            {portableConfig.groups.length} groupe(s) configuré(s)
+          </StatusBadge>
+          <span className="text-xs text-slate-400">
+            Les groupes sont aussi accessibles en 1 clic depuis le menu clic
+            droit du System Tray.
+          </span>
+        </div>
+
+        <Button
+          variant="primary"
+          onClick={openCreate}
+          leftIcon={<Plus className="h-4 w-4" />}
         >
-          <ul className="space-y-1 text-xs text-slate-400">
-            {group.entityIds.map((entityId) => (
-              <li key={entityId} className="truncate font-mono">
-                {entityId}
-              </li>
-            ))}
-          </ul>
+          Nouveau groupe
+        </Button>
+      </div>
+
+      {groups.length === 0 ? (
+        <Card
+          title="Groupes personnalisés multi-marques"
+          subtitle="Combinez librement ampoules Govee, Yeelight, Tuya et prises Meross dans un même groupe."
+        >
+          <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 px-6 py-12 text-center">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/10 text-sky-400">
+              <Layers className="h-6 w-6" />
+            </div>
+            <h3 className="mt-4 text-sm font-semibold text-slate-100">
+              {query
+                ? `Aucun groupe ne correspond à « ${searchQuery} »`
+                : "Aucun groupe configuré pour le moment"}
+            </h3>
+            <p className="mt-1 max-w-md text-xs text-slate-400">
+              Créez votre premier groupe (ex. « Bureau », « Salon ») pour
+              allumer, éteindre et synchroniser la couleur/luminosité de
+              plusieurs marques d&apos;un seul geste.
+            </p>
+            {!query && (
+              <div className="mt-5">
+                <Button
+                  variant="primary"
+                  onClick={openCreate}
+                  leftIcon={<Plus className="h-4 w-4" />}
+                >
+                  Créer mon premier groupe
+                </Button>
+              </div>
+            )}
+          </div>
         </Card>
-      ))}
-    </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {groups.map((group) => (
+            <GroupCard
+              key={group.id}
+              group={group}
+              onEdit={openEdit}
+              onDelete={(g) => setDeletingGroup(g)}
+            />
+          ))}
+        </div>
+      )}
+
+      <GroupEditorModal
+        open={editorOpen}
+        editingGroup={editingGroup}
+        onClose={() => setEditorOpen(false)}
+        onSave={saveGroup}
+      />
+
+      <Modal
+        open={deletingGroup !== null}
+        title="Supprimer ce groupe ?"
+        subtitle={
+          deletingGroup
+            ? `Le groupe « ${deletingGroup.name} » sera supprimé (vos appareils Home Assistant ne seront pas affectés).`
+            : undefined
+        }
+        onClose={() => setDeletingGroup(null)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDeletingGroup(null)}>
+              Annuler
+            </Button>
+            <Button variant="danger" onClick={() => void confirmDelete()}>
+              Supprimer
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-slate-300">
+          Confirmez-vous la suppression définitive de ce groupe ?
+        </p>
+      </Modal>
+    </>
   );
 }
