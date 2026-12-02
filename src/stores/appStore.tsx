@@ -655,9 +655,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (groupId: string) => {
       const prevConfig = portableConfigRef.current;
       const target = prevConfig.groups.find((g) => g.id === groupId);
+      const curPc = prevConfig.pcContext ?? DEFAULT_PC_CONTEXT_CONFIG;
       const nextConfig: AetherPortableConfig = {
         ...prevConfig,
         groups: prevConfig.groups.filter((g) => g.id !== groupId),
+        shortcuts: prevConfig.shortcuts.filter(
+          (s) => !(s.actionType === "toggle_group" && s.targetId === groupId),
+        ),
+        automations: prevConfig.automations.map((rule) => ({
+          ...rule,
+          actions: rule.actions.filter(
+            (a) => !(a.kind === "group_set" && a.targetId === groupId),
+          ),
+        })),
+        pcContext: {
+          ...curPc,
+          rules: curPc.rules.filter(
+            (r) => !(r.targetType === "group" && r.targetId === groupId),
+          ),
+        },
       };
 
       setPortableConfig(nextConfig);
