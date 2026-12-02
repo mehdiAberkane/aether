@@ -589,6 +589,7 @@ pub fn save_portable_config(
     save_config_to_path(&path, &config)?;
     crate::tray::sync_minimize_to_tray_state(&app, config.system.minimize_to_tray);
     let _ = crate::tray::rebuild_tray_menu(&app);
+    let _ = crate::shortcuts::sync_shortcuts(&app, &config.shortcuts);
     Ok(ConfigSummary::from(&config))
 }
 
@@ -660,6 +661,7 @@ pub async fn import_config_dialog(app: AppHandle) -> Result<ImportResult, String
     let config = import_config_from_path(&src, &target_path)?;
     crate::tray::sync_minimize_to_tray_state(&app, config.system.minimize_to_tray);
     let _ = crate::tray::rebuild_tray_menu(&app);
+    let _ = crate::shortcuts::sync_shortcuts(&app, &config.shortcuts);
     let summary = ConfigSummary::from(&config);
 
     Ok(ImportResult {

@@ -18,6 +18,12 @@ import {
   saveHaCredentials,
 } from "../services/haService";
 import { HaWebSocketClient } from "../services/haWebSocket";
+import {
+  EMPTY_SHORTCUT_REPORT,
+  getShortcutSyncStatus,
+  type ShortcutSyncReport,
+  type ShortcutTriggeredPayload,
+} from "../services/shortcutsService";
 import type { TrayActionPayload } from "../services/systemService";
 import {
   INITIAL_UPDATE_STATE,
@@ -28,7 +34,11 @@ import {
   type PendingUpdateHandle,
   type UpdateState,
 } from "../services/updaterService";
-import type { AetherPortableConfig, DeviceGroup } from "../types/config";
+import type {
+  AetherPortableConfig,
+  DeviceGroup,
+  ShortcutBinding,
+} from "../types/config";
 import type { HaArea, HaCredentialsStatus, HaEntity } from "../types/ha";
 import type {
   HaConnectionStatus,
@@ -103,6 +113,11 @@ interface AppContextValue {
     groupId: string,
     update: LightStateUpdate,
   ) => Promise<void>;
+  shortcutStatus: ShortcutSyncReport;
+  saveShortcut: (shortcut: ShortcutBinding) => Promise<void>;
+  deleteShortcut: (shortcutId: string) => Promise<void>;
+  toggleShortcutEnabled: (shortcutId: string, enabled: boolean) => Promise<void>;
+  refreshShortcutStatus: () => Promise<void>;
   portableConfig: AetherPortableConfig;
   setPortableConfig: (config: AetherPortableConfig) => void;
   refreshPortableConfig: () => Promise<void>;
@@ -133,6 +148,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [entityAreaMap, setEntityAreaMap] = useState<Record<string, string>>({});
   const [portableConfig, setPortableConfig] = useState<AetherPortableConfig>(
     DEFAULT_PORTABLE_CONFIG,
+  );
+  const [shortcutStatus, setShortcutStatus] = useState<ShortcutSyncReport>(
+    EMPTY_SHORTCUT_REPORT,
   );
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
@@ -715,6 +733,149 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [callService],
   );
 
+  const refreshShortcutStatus = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    try {
+      const report = await getShortcutSyncStatus();
+      setShortcutStatus(report);
+    } catch {
+      // Silencieux hors runtime Tauri ou au démarrage.
+    }
+  }, []);
+
+  const saveShortcut = useCallback(
+    async (shortcut: ShortcutBinding) => {
+      const prevConfig = portableConfigRef.current;
+      const exists = prevConfig.shortcuts.some((s) => s.id === shortcut.id);
+      const nextShortcuts = exists
+        ? prevConfig.shortcuts.map((s) => (s.id === shortcut.id ? shortcut : s))
+        : [...prevConfig.shortcuts, shortcut];
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        shortcuts: nextShortcuts,
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        return;
+      }
+
+      try {
+        await savePortableConfig(nextConfig);
+        const report = await getShortcutSyncStatus();
+        setShortcutStatus(report);
+        const regError = report.errors[shortcut.id];
+        if (shortcut.enabled && regError) {
+          pushToast({
+            severity: "error",
+            title: `Conflit Windows pour ${shortcut.accelerator}`,
+            description: regError,
+            durationMs: 7000,
+          });
+        } else {
+          pushToast({
+            severity: "success",
+            title: exists ? "Raccourci mis à jour" : "Raccourci enregistré",
+            description: shortcut.enabled
+              ? `${shortcut.accelerator} est actif globalement sous Windows.`
+              : `${shortcut.accelerator} enregistré (désactivé).`,
+          });
+        }
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible d'enregistrer le raccourci",
+          description: String(err),
+        });
+        throw err;
+      }
+    },
+    [pushToast],
+  );
+
+  const deleteShortcut = useCallback(
+    async (shortcutId: string) => {
+      const prevConfig = portableConfigRef.current;
+      const target = prevConfig.shortcuts.find((s) => s.id === shortcutId);
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        shortcuts: prevConfig.shortcuts.filter((s) => s.id !== shortcutId),
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        return;
+      }
+
+      try {
+        await savePortableConfig(nextConfig);
+        const report = await getShortcutSyncStatus();
+        setShortcutStatus(report);
+        pushToast({
+          severity: "info",
+          title: "Raccourci supprimé",
+          description: target
+            ? `${target.accelerator} a été libéré.`
+            : undefined,
+        });
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible de supprimer le raccourci",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
+
+  const toggleShortcutEnabled = useCallback(
+    async (shortcutId: string, enabled: boolean) => {
+      const prevConfig = portableConfigRef.current;
+      const target = prevConfig.shortcuts.find((s) => s.id === shortcutId);
+      if (!target) return;
+      const updated: ShortcutBinding = { ...target, enabled };
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        shortcuts: prevConfig.shortcuts.map((s) =>
+          s.id === shortcutId ? updated : s,
+        ),
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        return;
+      }
+
+      try {
+        await savePortableConfig(nextConfig);
+        const report = await getShortcutSyncStatus();
+        setShortcutStatus(report);
+        const regError = report.errors[shortcutId];
+        if (enabled && regError) {
+          pushToast({
+            severity: "error",
+            title: `Conflit Windows pour ${target.accelerator}`,
+            description: regError,
+            durationMs: 7000,
+          });
+        }
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible de modifier l'état du raccourci",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
+
   useEffect(() => {
     const timers = timersRef.current;
     return () => {
@@ -793,6 +954,70 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [callService]);
 
   useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    let unlisten: (() => void) | null = null;
+    let active = true;
+
+    void listen<ShortcutTriggeredPayload>(
+      "aether:shortcut-triggered",
+      (event) => {
+        const payload = event.payload;
+        const cfg = portableConfigRef.current;
+
+        if (payload.actionType === "toggle_entity" && payload.targetId) {
+          const ent = entitiesRef.current[payload.targetId];
+          if (ent) {
+            void toggleEntity(ent);
+          } else {
+            void callService(getEntityDomain(payload.targetId), "toggle", {
+              entity_id: payload.targetId,
+            });
+          }
+        } else if (payload.actionType === "toggle_group" && payload.targetId) {
+          void toggleGroup(payload.targetId);
+        } else if (payload.actionType === "run_scene" && payload.targetId) {
+          const scene = cfg.scenes.find((s) => s.id === payload.targetId);
+          if (!scene) return;
+          void Promise.allSettled(
+            scene.actions.map((action) => {
+              const domain = getEntityDomain(action.entityId);
+              const service = action.state === "on" ? "turn_on" : "turn_off";
+              const data: Record<string, unknown> = {
+                entity_id: action.entityId,
+              };
+              if (action.state === "on") {
+                if (typeof action.brightness === "number") {
+                  data.brightness = action.brightness;
+                }
+                if (typeof action.colorTempKelvin === "number") {
+                  data.color_temp_kelvin = action.colorTempKelvin;
+                }
+                if (Array.isArray(action.rgbColor)) {
+                  data.rgb_color = action.rgbColor;
+                }
+              }
+              return callService(domain, service, data);
+            }),
+          );
+        }
+      },
+    ).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [callService, toggleEntity, toggleGroup]);
+
+  useEffect(() => {
     void refreshPortableConfig();
     if (!isTauriRuntime()) {
       return;
@@ -804,6 +1029,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!cancelled) setAppVersion(ver);
       })
       .catch(() => {});
+
+    void refreshShortcutStatus();
 
     getHaCredentialsStatus()
       .then((status) => {
@@ -830,7 +1057,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       window.clearTimeout(updateTimer);
     };
-  }, [refreshPortableConfig, connectHa, checkForUpdates]);
+  }, [refreshPortableConfig, refreshShortcutStatus, connectHa, checkForUpdates]);
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -862,6 +1089,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deleteGroup,
       toggleGroup,
       setGroupLightState,
+      shortcutStatus,
+      saveShortcut,
+      deleteShortcut,
+      toggleShortcutEnabled,
+      refreshShortcutStatus,
       portableConfig,
       setPortableConfig,
       refreshPortableConfig,
@@ -896,6 +1128,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deleteGroup,
       toggleGroup,
       setGroupLightState,
+      shortcutStatus,
+      saveShortcut,
+      deleteShortcut,
+      toggleShortcutEnabled,
+      refreshShortcutStatus,
       portableConfig,
       refreshPortableConfig,
       toasts,

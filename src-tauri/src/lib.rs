@@ -1,7 +1,9 @@
 mod config;
 mod ha;
+mod shortcuts;
 mod tray;
 
+use tauri::RunEvent;
 use tauri_plugin_autostart::MacosLauncher;
 
 #[tauri::command]
@@ -11,7 +13,7 @@ fn greet(name: &str) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
@@ -20,8 +22,10 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(shortcuts::build_plugin())
         .setup(|app| {
             tray::setup_tray(app)?;
+            shortcuts::setup_shortcuts(app)?;
             Ok(())
         })
         .on_window_event(tray::handle_window_event)
@@ -42,9 +46,18 @@ pub fn run() {
             tray::set_minimize_to_tray,
             tray::set_autostart_enabled,
             tray::refresh_tray_menu,
+            shortcuts::get_shortcut_sync_status,
+            shortcuts::sync_global_shortcuts,
+            shortcuts::set_shortcut_recording_mode,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            shortcuts::unregister_all_shortcuts(app_handle);
+        }
+    });
 }
 
 #[cfg(test)]
