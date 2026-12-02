@@ -8,15 +8,9 @@ mod window_state;
 use tauri::RunEvent;
 use tauri_plugin_autostart::MacosLauncher;
 
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -37,7 +31,6 @@ pub fn run() {
             tray::handle_window_event(window, event);
         })
         .invoke_handler(tauri::generate_handler![
-            greet,
             config::get_portable_config,
             config::save_portable_config,
             config::export_config_dialog,
@@ -69,17 +62,4 @@ pub fn run() {
             pc_context::stop_pc_context(app_handle);
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::greet;
-
-    #[test]
-    fn greet_includes_name() {
-        assert_eq!(
-            greet("Aether"),
-            "Hello, Aether! You've been greeted from Rust!"
-        );
-    }
 }
