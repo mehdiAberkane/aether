@@ -65,6 +65,8 @@ pub struct AetherPortableConfig {
     pub shortcuts: Vec<ShortcutBinding>,
     #[serde(default)]
     pub pc_context: PcContextConfig,
+    #[serde(default)]
+    pub appearance: AppearancePreferences,
 }
 
 impl Default for AetherPortableConfig {
@@ -79,6 +81,7 @@ impl Default for AetherPortableConfig {
             automations: Vec::new(),
             shortcuts: Vec::new(),
             pc_context: PcContextConfig::default(),
+            appearance: AppearancePreferences::default(),
         }
     }
 }
@@ -233,6 +236,60 @@ pub struct PcContextRule {
     pub restore_on_end: bool,
 }
 
+fn default_accent_color() -> String {
+    "#38bdf8".to_string()
+}
+
+fn default_surface_color() -> String {
+    "#0f1624".to_string()
+}
+
+fn default_background_color() -> String {
+    "#090d16".to_string()
+}
+
+fn default_font_family() -> String {
+    "segoe".to_string()
+}
+
+fn default_zoom_percent() -> u16 {
+    100
+}
+
+fn default_wallpaper_darkness() -> u8 {
+    65
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppearancePreferences {
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
+    #[serde(default = "default_surface_color")]
+    pub surface_color: String,
+    #[serde(default = "default_background_color")]
+    pub background_color: String,
+    #[serde(default = "default_font_family")]
+    pub font_family: String,
+    #[serde(default = "default_zoom_percent")]
+    pub zoom_percent: u16,
+    #[serde(default = "default_wallpaper_darkness")]
+    pub wallpaper_darkness: u8,
+}
+
+impl Default for AppearancePreferences {
+    fn default() -> Self {
+        Self {
+            accent_color: default_accent_color(),
+            surface_color: default_surface_color(),
+            background_color: default_background_color(),
+            font_family: default_font_family(),
+            zoom_percent: default_zoom_percent(),
+            wallpaper_darkness: default_wallpaper_darkness(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigSummary {
@@ -296,6 +353,11 @@ fn is_valid_entity_id(entity_id: &str) -> bool {
         && object_id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn is_valid_hex_color(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
 }
 
 fn is_valid_hh_mm(value: &str) -> bool {
@@ -859,6 +921,45 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
         }
     }
 
+    let app = &config.appearance;
+    if !is_valid_hex_color(&app.accent_color) {
+        return Err(format!(
+            "Couleur d'accentuation invalide : '{}' (format #RRGGBB requis).",
+            app.accent_color
+        ));
+    }
+    if !is_valid_hex_color(&app.surface_color) {
+        return Err(format!(
+            "Couleur de surface invalide : '{}' (format #RRGGBB requis).",
+            app.surface_color
+        ));
+    }
+    if !is_valid_hex_color(&app.background_color) {
+        return Err(format!(
+            "Couleur de fond invalide : '{}' (format #RRGGBB requis).",
+            app.background_color
+        ));
+    }
+    let valid_fonts = ["segoe", "inter", "system", "mono", "rounded"];
+    if !valid_fonts.contains(&app.font_family.as_str()) {
+        return Err(format!(
+            "Police de caractères inconnue : '{}'.",
+            app.font_family
+        ));
+    }
+    if !(80..=130).contains(&app.zoom_percent) {
+        return Err(format!(
+            "Zoom d'interface hors limites : {} % (attendu : 80 à 130).",
+            app.zoom_percent
+        ));
+    }
+    if app.wallpaper_darkness > 100 {
+        return Err(format!(
+            "Niveau de noirceur invalide : {} % (attendu : 0 à 100).",
+            app.wallpaper_darkness
+        ));
+    }
+
     Ok(())
 }
 
@@ -1178,6 +1279,7 @@ mod tests {
                     restore_on_end: true,
                 }],
             },
+            appearance: AppearancePreferences::default(),
         }
     }
 
@@ -1352,5 +1454,24 @@ mod tests {
         cfg_ref_pc.pc_context.rules[0].target_type = "scene".to_string();
         cfg_ref_pc.pc_context.rules[0].target_id = "scene-inexistante".to_string();
         assert!(validate_portable_config(&cfg_ref_pc).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_invalid_appearance_preferences() {
+        let mut cfg_hex = sample_config();
+        cfg_hex.appearance.accent_color = "sky-500".to_string();
+        assert!(validate_portable_config(&cfg_hex).is_err());
+
+        let mut cfg_font = sample_config();
+        cfg_font.appearance.font_family = "ComicSans".to_string();
+        assert!(validate_portable_config(&cfg_font).is_err());
+
+        let mut cfg_zoom = sample_config();
+        cfg_zoom.appearance.zoom_percent = 200;
+        assert!(validate_portable_config(&cfg_zoom).is_err());
+
+        let mut cfg_dark = sample_config();
+        cfg_dark.appearance.wallpaper_darkness = 120;
+        assert!(validate_portable_config(&cfg_dark).is_err());
     }
 }

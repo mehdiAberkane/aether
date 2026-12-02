@@ -1,3 +1,4 @@
+import { AppearanceCard } from "../components/AppearanceCard";
 import { ConfigBackupSection } from "../components/ConfigBackupSection";
 import { HaConnectionCard } from "../components/HaConnectionCard";
 import { SystemPreferencesCard } from "../components/SystemPreferencesCard";
@@ -7,6 +8,7 @@ export function SettingsPage() {
   return (
     <>
       <HaConnectionCard />
+      <AppearanceCard />
       <SystemPreferencesCard />
       <UpdatesCard />
       <ConfigBackupSection />

@@ -90,6 +90,17 @@ export interface PcContextConfig {
   rules: PcContextRule[];
 }
 
+export type AppearanceFontId = "segoe" | "inter" | "system" | "mono" | "rounded";
+
+export interface AppearancePreferences {
+  accentColor: string;
+  surfaceColor: string;
+  backgroundColor: string;
+  fontFamily: AppearanceFontId;
+  zoomPercent: number;
+  wallpaperDarkness: number;
+}
+
 export interface SystemPreferences {
   minimizeToTray: boolean;
 }
@@ -104,6 +115,7 @@ export interface AetherPortableConfig {
   automations: AutomationRule[];
   shortcuts: ShortcutBinding[];
   pcContext?: PcContextConfig;
+  appearance?: AppearancePreferences;
 }
 
 export interface ConfigSummary {
