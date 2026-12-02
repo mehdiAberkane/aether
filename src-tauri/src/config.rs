@@ -2,12 +2,25 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
+use url::{Host, Url};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_FAVORITES: usize = 200;
+pub const MAX_GROUPS: usize = 64;
+pub const MAX_GROUP_ENTITIES: usize = 64;
+pub const MAX_SCENES: usize = 64;
+pub const MAX_SCENE_ACTIONS: usize = 64;
+pub const MAX_AUTOMATIONS: usize = 64;
+pub const MAX_AUTOMATION_CONDITIONS: usize = 16;
+pub const MAX_AUTOMATION_ACTIONS: usize = 32;
+pub const MAX_SHORTCUTS: usize = 64;
+pub const MAX_PC_CONTEXT_RULES: usize = 64;
+pub const MAX_DELAY_SECONDS: u32 = 3600;
 const CONFIG_FILE_NAME: &str = "portable-config.json";
 const DEFAULT_EXPORT_FILE_NAME: &str = "aether-config.json";
 
@@ -285,6 +298,48 @@ fn is_valid_entity_id(entity_id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
+fn is_valid_hh_mm(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' {
+        return false;
+    }
+    let Ok(hour) = value[0..2].parse::<u8>() else {
+        return false;
+    };
+    let Ok(minute) = value[3..5].parse::<u8>() else {
+        return false;
+    };
+    hour <= 23 && minute <= 59
+}
+
+fn is_private_or_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_private_or_local_v4(v4),
+        IpAddr::V6(v6) => is_private_or_local_v6(v6),
+    }
+}
+
+fn is_private_or_local_v4(ip: Ipv4Addr) -> bool {
+    ip.is_loopback() || ip.is_private() || ip.is_link_local()
+}
+
+fn is_private_or_local_v6(ip: Ipv6Addr) -> bool {
+    let seg0 = ip.segments()[0];
+    let is_ula = (seg0 & 0xfe00) == 0xfc00;
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+    ip.is_loopback() || is_ula || is_link_local
+}
+
+fn is_local_domain(domain: &str) -> bool {
+    let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+    lower == "localhost"
+        || lower.ends_with(".local")
+        || lower.ends_with(".lan")
+        || lower.ends_with(".home")
+        || lower.ends_with(".home.arpa")
+        || !lower.contains('.')
+}
+
 fn validate_url(url: &str) -> Result<(), String> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
@@ -293,21 +348,50 @@ fn validate_url(url: &str) -> Result<(), String> {
     if trimmed.len() > 512 {
         return Err("L'URL Home Assistant dépasse 512 caractères.".to_string());
     }
-    let rest = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .ok_or_else(|| {
-            "L'URL Home Assistant doit commencer par http:// ou https://.".to_string()
-        })?;
-    let authority = rest.split('/').next().unwrap_or("");
-    if authority.is_empty() {
-        return Err("L'URL Home Assistant doit contenir un nom d'hôte valide.".to_string());
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(
+            "L'URL Home Assistant ne doit pas contenir d'espaces ni de caractères de contrôle."
+                .to_string(),
+        );
     }
-    if authority.contains('@') {
+
+    let parsed =
+        Url::parse(trimmed).map_err(|e| format!("L'URL Home Assistant est invalide : {e}"))?;
+
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return Err("L'URL Home Assistant doit commencer par http:// ou https://.".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(
             "L'URL Home Assistant ne doit pas contenir d'identifiants intégrés.".to_string(),
         );
     }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(
+            "L'URL Home Assistant ne doit pas contenir de paramètres de requête ni de fragment."
+                .to_string(),
+        );
+    }
+
+    let Some(host) = parsed.host() else {
+        return Err("L'URL Home Assistant doit contenir un nom d'hôte valide.".to_string());
+    };
+
+    if scheme == "http" {
+        let allowed_plaintext = match host {
+            Host::Domain(d) => is_local_domain(d),
+            Host::Ipv4(ip) => is_private_or_local_ip(IpAddr::V4(ip)),
+            Host::Ipv6(ip) => is_private_or_local_ip(IpAddr::V6(ip)),
+        };
+        if !allowed_plaintext {
+            return Err(
+                "Le protocole HTTP en clair est réservé aux hôtes locaux/privés ; utilisez HTTPS pour un hôte public."
+                    .to_string(),
+            );
+        }
+    }
+
     Ok(())
 }
 
@@ -323,6 +407,12 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
         validate_url(url)?;
     }
 
+    if config.favorites.len() > MAX_FAVORITES {
+        return Err(format!(
+            "Trop de favoris ({}, maximum autorisé : {MAX_FAVORITES}).",
+            config.favorites.len()
+        ));
+    }
     let mut seen_favorites = HashSet::new();
     for fav in &config.favorites {
         if !is_valid_entity_id(fav) {
@@ -333,6 +423,12 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
         }
     }
 
+    if config.groups.len() > MAX_GROUPS {
+        return Err(format!(
+            "Trop de groupes ({}, maximum autorisé : {MAX_GROUPS}).",
+            config.groups.len()
+        ));
+    }
     let mut seen_groups = HashSet::new();
     for group in &config.groups {
         if !is_valid_id(&group.id) {
@@ -348,6 +444,13 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
             return Err(format!(
                 "Nom de groupe invalide pour '{}' (1 à 100 caractères requis).",
                 group.id
+            ));
+        }
+        if group.entity_ids.len() > MAX_GROUP_ENTITIES {
+            return Err(format!(
+                "Trop d'entités dans le groupe '{}' ({}, maximum autorisé : {MAX_GROUP_ENTITIES}).",
+                group.name,
+                group.entity_ids.len()
             ));
         }
         let mut seen_entities = HashSet::new();
@@ -367,6 +470,12 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
         }
     }
 
+    if config.scenes.len() > MAX_SCENES {
+        return Err(format!(
+            "Trop de scènes ({}, maximum autorisé : {MAX_SCENES}).",
+            config.scenes.len()
+        ));
+    }
     let mut seen_scenes = HashSet::new();
     for scene in &config.scenes {
         if !is_valid_id(&scene.id) {
@@ -379,6 +488,13 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
             return Err(format!(
                 "Nom de scène invalide pour '{}' (1 à 100 caractères requis).",
                 scene.id
+            ));
+        }
+        if scene.actions.len() > MAX_SCENE_ACTIONS {
+            return Err(format!(
+                "Trop d'actions dans la scène '{}' ({}, maximum autorisé : {MAX_SCENE_ACTIONS}).",
+                scene.name,
+                scene.actions.len()
             ));
         }
         for action in &scene.actions {
@@ -405,7 +521,14 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
         }
     }
 
+    if config.automations.len() > MAX_AUTOMATIONS {
+        return Err(format!(
+            "Trop d'automatisations ({}, maximum autorisé : {MAX_AUTOMATIONS}).",
+            config.automations.len()
+        ));
+    }
     let valid_trigger_kinds = ["time", "entity_state", "app_start", "pc_event"];
+    let valid_condition_kinds = ["time_range", "entity_state"];
     let valid_action_kinds = ["entity_set", "group_set", "run_scene", "wait"];
     let mut seen_automations = HashSet::new();
     for rule in &config.automations {
@@ -433,6 +556,81 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
                 rule.trigger.kind, rule.name
             ));
         }
+        if rule.trigger.kind == "time" {
+            let time_val = rule.trigger.time.as_deref().unwrap_or("");
+            if !is_valid_hh_mm(time_val) {
+                return Err(format!(
+                    "Horaire de déclencheur invalide '{time_val}' dans '{}' (format HH:MM requis).",
+                    rule.name
+                ));
+            }
+        } else if let Some(time_val) = &rule.trigger.time
+            && !is_valid_hh_mm(time_val)
+        {
+            return Err(format!(
+                "Horaire de déclencheur invalide '{time_val}' dans '{}' (format HH:MM requis).",
+                rule.name
+            ));
+        }
+        if rule.trigger.kind == "entity_state" {
+            let entity_id = rule.trigger.entity_id.as_deref().unwrap_or("");
+            if !is_valid_entity_id(entity_id) {
+                return Err(format!(
+                    "Entité de déclencheur invalide '{entity_id}' dans '{}'.",
+                    rule.name
+                ));
+            }
+        } else if let Some(entity_id) = &rule.trigger.entity_id
+            && !is_valid_entity_id(entity_id)
+        {
+            return Err(format!(
+                "Entité de déclencheur invalide '{entity_id}' dans '{}'.",
+                rule.name
+            ));
+        }
+
+        if rule.conditions.len() > MAX_AUTOMATION_CONDITIONS {
+            return Err(format!(
+                "Trop de conditions dans '{}' ({}, maximum autorisé : {MAX_AUTOMATION_CONDITIONS}).",
+                rule.name,
+                rule.conditions.len()
+            ));
+        }
+        for cond in &rule.conditions {
+            if !valid_condition_kinds.contains(&cond.kind.as_str()) {
+                return Err(format!(
+                    "Type de condition inconnu '{}' dans '{}'.",
+                    cond.kind, rule.name
+                ));
+            }
+            if cond.kind == "time_range" {
+                let after = cond.after.as_deref().unwrap_or("");
+                let before = cond.before.as_deref().unwrap_or("");
+                if !is_valid_hh_mm(after) || !is_valid_hh_mm(before) {
+                    return Err(format!(
+                        "Plage horaire invalide ('{after}' - '{before}') dans '{}' (format HH:MM requis).",
+                        rule.name
+                    ));
+                }
+            }
+            if cond.kind == "entity_state" {
+                let entity_id = cond.entity_id.as_deref().unwrap_or("");
+                if !is_valid_entity_id(entity_id) {
+                    return Err(format!(
+                        "Entité de condition invalide '{entity_id}' dans '{}'.",
+                        rule.name
+                    ));
+                }
+            }
+        }
+
+        if rule.actions.len() > MAX_AUTOMATION_ACTIONS {
+            return Err(format!(
+                "Trop d'actions dans '{}' ({}, maximum autorisé : {MAX_AUTOMATION_ACTIONS}).",
+                rule.name,
+                rule.actions.len()
+            ));
+        }
         for action in &rule.actions {
             if !valid_action_kinds.contains(&action.kind.as_str()) {
                 return Err(format!(
@@ -440,9 +638,62 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
                     action.kind, rule.name
                 ));
             }
+            if let Some(delay) = action.delay_seconds
+                && delay > MAX_DELAY_SECONDS
+            {
+                return Err(format!(
+                    "Délai trop élevé ({delay} s, maximum autorisé : {MAX_DELAY_SECONDS} s) dans '{}'.",
+                    rule.name
+                ));
+            }
+            if let Some(state) = &action.state
+                && state != "on"
+                && state != "off"
+            {
+                return Err(format!(
+                    "État d'action invalide '{state}' dans '{}' (attendu : 'on' ou 'off').",
+                    rule.name
+                ));
+            }
+            match action.kind.as_str() {
+                "entity_set" => {
+                    let target = action.target_id.as_deref().unwrap_or("");
+                    if !is_valid_entity_id(target) {
+                        return Err(format!(
+                            "Entité cible invalide '{target}' dans '{}'.",
+                            rule.name
+                        ));
+                    }
+                }
+                "group_set" => {
+                    let target = action.target_id.as_deref().unwrap_or("");
+                    if !seen_groups.contains(target) {
+                        return Err(format!(
+                            "Groupe cible introuvable '{target}' dans '{}'.",
+                            rule.name
+                        ));
+                    }
+                }
+                "run_scene" => {
+                    let target = action.target_id.as_deref().unwrap_or("");
+                    if !seen_scenes.contains(target) {
+                        return Err(format!(
+                            "Scène cible introuvable '{target}' dans '{}'.",
+                            rule.name
+                        ));
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
+    if config.shortcuts.len() > MAX_SHORTCUTS {
+        return Err(format!(
+            "Trop de raccourcis ({}, maximum autorisé : {MAX_SHORTCUTS}).",
+            config.shortcuts.len()
+        ));
+    }
     let valid_shortcut_actions = [
         "toggle_entity",
         "toggle_group",
@@ -480,18 +731,32 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
                 shortcut.action_type
             ));
         }
-        if shortcut.action_type != "toggle_window"
-            && shortcut
-                .target_id
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("")
-                .is_empty()
-        {
-            return Err(format!(
-                "Cible manquante pour le raccourci '{}'.",
-                shortcut.id
-            ));
+        let target = shortcut.target_id.as_deref().map(str::trim).unwrap_or("");
+        match shortcut.action_type.as_str() {
+            "toggle_window" => {}
+            "toggle_entity" => {
+                if !is_valid_entity_id(target) {
+                    return Err(format!(
+                        "Entité cible invalide '{target}' pour le raccourci '{}'.",
+                        shortcut.id
+                    ));
+                }
+            }
+            "toggle_group" => {
+                if !seen_groups.contains(target) {
+                    return Err(format!(
+                        "Groupe cible introuvable '{target}' pour le raccourci '{}'.",
+                        shortcut.id
+                    ));
+                }
+            }
+            "run_scene" if !seen_scenes.contains(target) => {
+                return Err(format!(
+                    "Scène cible introuvable '{target}' pour le raccourci '{}'.",
+                    shortcut.id
+                ));
+            }
+            _ => {}
         }
     }
 
@@ -502,6 +767,12 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
         ));
     }
 
+    if config.pc_context.rules.len() > MAX_PC_CONTEXT_RULES {
+        return Err(format!(
+            "Trop de règles PC contextuelles ({}, maximum autorisé : {MAX_PC_CONTEXT_RULES}).",
+            config.pc_context.rules.len()
+        ));
+    }
     let valid_pc_triggers = [
         "session_locked",
         "idle",
@@ -555,18 +826,30 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
                 rule.target_type, rule.name
             ));
         }
-        if rule.target_type == "entity" {
-            if !is_valid_entity_id(&rule.target_id) {
+        match rule.target_type.as_str() {
+            "entity" => {
+                if !is_valid_entity_id(&rule.target_id) {
+                    return Err(format!(
+                        "Entité cible invalide '{}' dans '{}'.",
+                        rule.target_id, rule.name
+                    ));
+                }
+            }
+            "group" => {
+                if !seen_groups.contains(rule.target_id.as_str()) {
+                    return Err(format!(
+                        "Groupe cible introuvable '{}' dans '{}'.",
+                        rule.target_id, rule.name
+                    ));
+                }
+            }
+            "scene" if !seen_scenes.contains(rule.target_id.as_str()) => {
                 return Err(format!(
-                    "Entité cible invalide '{}' dans '{}'.",
+                    "Scène cible introuvable '{}' dans '{}'.",
                     rule.target_id, rule.name
                 ));
             }
-        } else if !is_valid_id(&rule.target_id) {
-            return Err(format!(
-                "Identifiant cible invalide '{}' dans '{}'.",
-                rule.target_id, rule.name
-            ));
+            _ => {}
         }
         if rule.action_state != "on" && rule.action_state != "off" {
             return Err(format!(
@@ -1002,5 +1285,72 @@ mod tests {
         assert_eq!(loaded, second);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_url_rejects_malformed_query_fragment_and_public_http() {
+        assert!(validate_url("http://localhost:8123").is_ok());
+        assert!(validate_url("http://192.168.1.50:8123").is_ok());
+        assert!(validate_url("http://homeassistant.local:8123").is_ok());
+        assert!(validate_url("https://home.example.com").is_ok());
+
+        assert!(validate_url("http://8.8.8.8:8123").is_err());
+        assert!(validate_url("http://home.example.com:8123").is_err());
+        assert!(validate_url("https://home.example.com?token=abc").is_err());
+        assert!(validate_url("https://home.example.com#frag").is_err());
+        assert!(validate_url("http://localhost:99999").is_err());
+        assert!(validate_url("http://local host:8123").is_err());
+    }
+
+    #[test]
+    fn validate_rejects_excessive_collections_and_delay_seconds() {
+        let mut cfg = sample_config();
+        cfg.favorites = (0..=MAX_FAVORITES)
+            .map(|i| format!("light.lamp_{i}"))
+            .collect();
+        assert!(validate_portable_config(&cfg).is_err());
+
+        let mut cfg_delay = sample_config();
+        cfg_delay.automations[0].actions.push(AutomationAction {
+            kind: "wait".to_string(),
+            target_id: None,
+            state: None,
+            brightness: None,
+            rgb_color: None,
+            delay_seconds: Some(MAX_DELAY_SECONDS + 1),
+        });
+        assert!(validate_portable_config(&cfg_delay).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_invalid_conditions_times_and_broken_references() {
+        let mut cfg_time = sample_config();
+        cfg_time.automations[0].trigger.time = Some("25:99".to_string());
+        assert!(validate_portable_config(&cfg_time).is_err());
+
+        let mut cfg_cond = sample_config();
+        cfg_cond.automations[0]
+            .conditions
+            .push(AutomationCondition {
+                kind: "time_range".to_string(),
+                after: Some("18:00".to_string()),
+                before: Some("99:00".to_string()),
+                entity_id: None,
+                state: None,
+            });
+        assert!(validate_portable_config(&cfg_cond).is_err());
+
+        let mut cfg_ref_auto = sample_config();
+        cfg_ref_auto.automations[0].actions[0].target_id = Some("grp-inexistant".to_string());
+        assert!(validate_portable_config(&cfg_ref_auto).is_err());
+
+        let mut cfg_ref_sc = sample_config();
+        cfg_ref_sc.shortcuts[0].target_id = Some("grp-inexistant".to_string());
+        assert!(validate_portable_config(&cfg_ref_sc).is_err());
+
+        let mut cfg_ref_pc = sample_config();
+        cfg_ref_pc.pc_context.rules[0].target_type = "scene".to_string();
+        cfg_ref_pc.pc_context.rules[0].target_id = "scene-inexistante".to_string();
+        assert!(validate_portable_config(&cfg_ref_pc).is_err());
     }
 }
