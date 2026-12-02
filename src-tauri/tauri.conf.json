@@ -12,11 +12,27 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "Aether",
         "width": 1280,
         "height": 820,
         "minWidth": 960,
         "minHeight": 640
+      },
+      {
+        "label": "palette",
+        "title": "Aether Palette",
+        "url": "index.html?window=palette",
+        "width": 680,
+        "height": 440,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "center": true,
+        "shadow": false
       }
     ],
     "security": {

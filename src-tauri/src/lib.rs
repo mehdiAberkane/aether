@@ -1,12 +1,13 @@
 mod appearance;
 mod config;
 mod ha;
+mod palette;
 mod pc_context;
 mod shortcuts;
 mod tray;
 mod window_state;
 
-use tauri::RunEvent;
+use tauri::{Manager, RunEvent};
 use tauri_plugin_autostart::MacosLauncher;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -21,6 +22,7 @@ pub fn run() {
         ))
         .plugin(shortcuts::build_plugin())
         .setup(|app| {
+            app.manage(palette::PaletteSnapshotState::default());
             window_state::setup_window_state(app)?;
             tray::setup_tray(app)?;
             shortcuts::setup_shortcuts(app)?;
@@ -30,6 +32,7 @@ pub fn run() {
         .on_window_event(|window, event| {
             window_state::handle_window_event(window, event);
             tray::handle_window_event(window, event);
+            palette::handle_window_event(window, event);
         })
         .invoke_handler(tauri::generate_handler![
             config::get_portable_config,
@@ -55,6 +58,12 @@ pub fn run() {
             appearance::pick_wallpaper_dialog,
             appearance::get_wallpaper_data_url,
             appearance::clear_wallpaper,
+            palette::toggle_command_palette,
+            palette::hide_command_palette,
+            palette::update_palette_snapshot,
+            palette::get_palette_snapshot,
+            palette::execute_palette_action,
+            palette::open_main_window_from_palette,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
