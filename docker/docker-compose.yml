@@ -1,31 +1,32 @@
 services:
   homeassistant:
     container_name: aether-homeassistant
-    image: ghcr.io/home-assistant/home-assistant:stable
+    image: ghcr.io/home-assistant/home-assistant:2026.11.3
     restart: unless-stopped
     environment:
       - TZ=${TZ:-Europe/Paris}
     volumes:
       - ./homeassistant/config:/config
     ports:
-      # Sur Windows (Docker Desktop), le mapping de port est le plus fiable.
-      # Sur un serveur Linux / Raspberry Pi, vous pouvez remplacer "ports" par "network_mode: host".
-      - "8123:8123"
+      # Par défaut, lié uniquement à 127.0.0.1 (machine locale).
+      # Pour autoriser un accès mobile sur le LAN, définir HA_BIND_ADDRESS=0.0.0.0 dans docker/.env.
+      - "${HA_BIND_ADDRESS:-127.0.0.1}:8123:8123"
 
   mosquitto:
     container_name: aether-mosquitto
-    image: eclipse-mosquitto:2
+    image: eclipse-mosquitto:2.1.4
     restart: unless-stopped
     volumes:
       - ./mosquitto/config:/mosquitto/config
       - ./mosquitto/data:/mosquitto/data
       - ./mosquitto/log:/mosquitto/log
     ports:
-      - "1883:1883"
+      # Exposé uniquement en loopback local ; les autres conteneurs y accèdent via le réseau Docker interne (mosquitto:1883).
+      - "${MQTT_BIND_ADDRESS:-127.0.0.1}:1883:1883"
 
   govee2mqtt:
     container_name: aether-govee2mqtt
-    image: ghcr.io/wez/govee2mqtt:latest
+    image: ghcr.io/wez/govee2mqtt:2026.03.25-ab9deb66
     profiles: ["govee"]
     restart: unless-stopped
     depends_on:
@@ -34,6 +35,8 @@ services:
       - TZ=${TZ:-Europe/Paris}
       - GOVEE_MQTT_HOST=mosquitto
       - GOVEE_MQTT_PORT=1883
+      - GOVEE_MQTT_USER=${GOVEE_MQTT_USER:-}
+      - GOVEE_MQTT_PASSWORD=${GOVEE_MQTT_PASSWORD:-}
       - GOVEE_EMAIL=${GOVEE_EMAIL:-}
       - GOVEE_PASSWORD=${GOVEE_PASSWORD:-}
       - GOVEE_API_KEY=${GOVEE_API_KEY:-}

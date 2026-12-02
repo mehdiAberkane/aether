@@ -12,6 +12,7 @@ docker/.env.*
 
 # Données locales Docker (tokens, appareils, historique, BDD Home Assistant)
 docker/homeassistant/
+docker/mosquitto/config/passwd
 docker/mosquitto/data/
 docker/mosquitto/log/
 docker/govee2mqtt/
