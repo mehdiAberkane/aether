@@ -82,6 +82,10 @@ pub fn build_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                 crate::tray::toggle_main_window(app);
                 return;
             }
+            if binding.action_type == "toggle_palette" {
+                crate::palette::toggle_palette_window(app);
+                return;
+            }
 
             let _ = app.emit(
                 SHORTCUT_TRIGGERED_EVENT,
@@ -172,6 +176,23 @@ pub fn sync_shortcuts(
                 errors.insert(binding.id.clone(), err);
             }
         }
+    }
+
+    // Enregistre le raccourci universel de la Palette de commandes (Alt+Space) s'il n'est pas déjà pris par un raccourci utilisateur.
+    if let Ok(palette_shortcut) = parse_accelerator(crate::palette::DEFAULT_PALETTE_ACCELERATOR)
+        && !guard.bindings_by_shortcut.contains_key(&palette_shortcut)
+        && manager.register(palette_shortcut).is_ok()
+    {
+        guard.bindings_by_shortcut.insert(
+            palette_shortcut,
+            ShortcutBinding {
+                id: crate::palette::PALETTE_SHORTCUT_ID.to_string(),
+                accelerator: crate::palette::DEFAULT_PALETTE_ACCELERATOR.to_string(),
+                action_type: "toggle_palette".to_string(),
+                target_id: None,
+                enabled: true,
+            },
+        );
     }
 
     let report = ShortcutSyncReport {

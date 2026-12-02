@@ -24,6 +24,10 @@ import {
 } from "../services/haService";
 import { HaWebSocketClient } from "../services/haWebSocket";
 import {
+  updatePaletteSnapshot,
+  type PaletteExecutePayload,
+} from "../services/paletteService";
+import {
   DEFAULT_PC_CONTEXT_CONFIG,
   INITIAL_PC_CONTEXT_SNAPSHOT,
   getPcContextSnapshot,
@@ -1623,6 +1627,124 @@ export function AppProvider({ children }: { children: ReactNode }) {
       unlistenEvent?.();
     };
   }, [callService, pushPcActivity]);
+
+  // Synchronise les entités, groupes et scènes vers la fenêtre overlay de la Palette de commandes.
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    void updatePaletteSnapshot({
+      entities,
+      groups: portableConfig.groups,
+      scenes: portableConfig.scenes,
+      haStatus,
+    }).catch(() => {});
+  }, [entities, portableConfig.groups, portableConfig.scenes, haStatus]);
+
+  // Exécute les actions envoyées par la Palette de commandes globale (Alt+Espace).
+  useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    void listen<PaletteExecutePayload>("aether:palette-execute", (event) => {
+      const payload = event.payload;
+      const cfg = portableConfigRef.current;
+
+      if (payload.kind === "entity_toggle" && payload.targetId) {
+        const ent = entitiesRef.current[payload.targetId];
+        if (ent) {
+          void toggleEntity(ent);
+        } else {
+          void callService(getEntityDomain(payload.targetId), "toggle", {
+            entity_id: payload.targetId,
+          });
+        }
+      } else if (payload.kind === "entity_set" && payload.targetId) {
+        const domain = getEntityDomain(payload.targetId);
+        if (payload.state === "off") {
+          void callService(domain, "turn_off", { entity_id: payload.targetId });
+        } else if (
+          domain === "light" &&
+          (payload.brightness !== undefined ||
+            payload.colorTempKelvin !== undefined ||
+            payload.rgbColor !== undefined)
+        ) {
+          void setLightState(payload.targetId, {
+            ...(payload.brightness !== undefined
+              ? { brightness: payload.brightness }
+              : {}),
+            ...(payload.colorTempKelvin !== undefined
+              ? { color_temp_kelvin: payload.colorTempKelvin }
+              : {}),
+            ...(payload.rgbColor !== undefined
+              ? { rgb_color: payload.rgbColor }
+              : {}),
+          });
+        } else {
+          void callService(domain, "turn_on", { entity_id: payload.targetId });
+        }
+      } else if (payload.kind === "group_toggle" && payload.targetId) {
+        void toggleGroup(payload.targetId);
+      } else if (payload.kind === "group_set" && payload.targetId) {
+        if (payload.state === "off") {
+          void toggleGroup(payload.targetId, "off");
+        } else if (
+          payload.brightness !== undefined ||
+          payload.colorTempKelvin !== undefined ||
+          payload.rgbColor !== undefined
+        ) {
+          void setGroupLightState(payload.targetId, {
+            ...(payload.brightness !== undefined
+              ? { brightness: payload.brightness }
+              : {}),
+            ...(payload.colorTempKelvin !== undefined
+              ? { color_temp_kelvin: payload.colorTempKelvin }
+              : {}),
+            ...(payload.rgbColor !== undefined
+              ? { rgb_color: payload.rgbColor }
+              : {}),
+          });
+        } else {
+          void toggleGroup(payload.targetId, "on");
+        }
+      } else if (payload.kind === "run_scene" && payload.targetId) {
+        const scene = cfg.scenes.find((s) => s.id === payload.targetId);
+        if (!scene) return;
+        void Promise.allSettled(
+          scene.actions.map((action) => {
+            const domain = getEntityDomain(action.entityId);
+            const service = action.state === "on" ? "turn_on" : "turn_off";
+            const data: Record<string, unknown> = {
+              entity_id: action.entityId,
+            };
+            if (action.state === "on") {
+              if (typeof action.brightness === "number") {
+                data.brightness = action.brightness;
+              }
+              if (typeof action.colorTempKelvin === "number") {
+                data.color_temp_kelvin = action.colorTempKelvin;
+              }
+              if (Array.isArray(action.rgbColor)) {
+                data.rgb_color = action.rgbColor;
+              }
+            }
+            return callService(domain, service, data);
+          }),
+        );
+      }
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [callService, setGroupLightState, setLightState, toggleEntity, toggleGroup]);
 
   useEffect(() => {
     void refreshPortableConfig();

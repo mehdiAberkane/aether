@@ -16,6 +16,7 @@ import { Card } from "../components/ui/Card";
 import { Modal } from "../components/ui/Modal";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import { Switch } from "../components/ui/Switch";
+import { toggleCommandPalette } from "../services/paletteService";
 import { useAppStore } from "../stores/appStore";
 import type { ShortcutBinding } from "../types/config";
 import { getEntityName } from "../utils/haEntities";
@@ -146,6 +147,36 @@ export function ShortcutsPage() {
 
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-500/30 bg-sky-500/10 px-4 py-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-sky-500/20 text-sky-300">
+            <Sparkles className="h-4 w-4" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-slate-100">
+              Palette de commandes globale (façon Raycast / Spotlight)
+            </p>
+            <p className="text-xs text-slate-300">
+              Appuyez sur{" "}
+              <kbd className="rounded border border-sky-400/40 bg-slate-900 px-1.5 py-0.5 font-mono text-[11px] text-sky-300">
+                Alt+Espace
+              </kbd>{" "}
+              depuis n&apos;importe quelle application Windows (ex.{" "}
+              <code className="text-sky-200">bureau 35</code>,{" "}
+              <code className="text-sky-200">bureau chaud</code>,{" "}
+              <code className="text-sky-200">temp</code>).
+            </p>
+          </div>
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => void toggleCommandPalette()}
+        >
+          Ouvrir la palette
+        </Button>
+      </div>
+
       <Card
         title="Raccourcis clavier globaux"
         subtitle="Pilotez vos lumières, prises, groupes, scènes ou la fenêtre Aether depuis n'importe quelle application Windows."
