@@ -1,5 +1,6 @@
 mod config;
 mod ha;
+mod pc_context;
 mod shortcuts;
 mod tray;
 
@@ -26,6 +27,7 @@ pub fn run() {
         .setup(|app| {
             tray::setup_tray(app)?;
             shortcuts::setup_shortcuts(app)?;
+            pc_context::setup_pc_context(app)?;
             Ok(())
         })
         .on_window_event(tray::handle_window_event)
@@ -49,6 +51,8 @@ pub fn run() {
             shortcuts::get_shortcut_sync_status,
             shortcuts::sync_global_shortcuts,
             shortcuts::set_shortcut_recording_mode,
+            pc_context::get_pc_context_snapshot,
+            pc_context::set_pc_context_idle_threshold,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -56,6 +60,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
             shortcuts::unregister_all_shortcuts(app_handle);
+            pc_context::stop_pc_context(app_handle);
         }
     });
 }

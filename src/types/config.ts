@@ -63,6 +63,33 @@ export interface ShortcutBinding {
   enabled: boolean;
 }
 
+export type PcContextTrigger =
+  | "session_locked"
+  | "idle"
+  | "on_air"
+  | "fullscreen"
+  | "app_active";
+
+export interface PcContextRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  trigger: PcContextTrigger;
+  processFilter?: string | null;
+  targetType: "entity" | "group" | "scene";
+  targetId: string;
+  actionState: "on" | "off";
+  brightness?: number | null;
+  rgbColor?: [number, number, number] | null;
+  restoreOnEnd: boolean;
+}
+
+export interface PcContextConfig {
+  enabled: boolean;
+  idleThresholdMinutes: number;
+  rules: PcContextRule[];
+}
+
 export interface SystemPreferences {
   minimizeToTray: boolean;
 }
@@ -76,6 +103,7 @@ export interface AetherPortableConfig {
   scenes: Scene[];
   automations: AutomationRule[];
   shortcuts: ShortcutBinding[];
+  pcContext?: PcContextConfig;
 }
 
 export interface ConfigSummary {
