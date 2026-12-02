@@ -1,3 +1,4 @@
+mod appearance;
 mod config;
 mod ha;
 mod pc_context;
@@ -51,6 +52,9 @@ pub fn run() {
             shortcuts::set_shortcut_recording_mode,
             pc_context::get_pc_context_snapshot,
             pc_context::set_pc_context_idle_threshold,
+            appearance::pick_wallpaper_dialog,
+            appearance::get_wallpaper_data_url,
+            appearance::clear_wallpaper,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

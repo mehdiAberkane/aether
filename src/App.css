@@ -55,14 +55,14 @@ input[type="range"].aether-slider::-webkit-slider-thumb {
   width: 16px;
   height: 16px;
   border-radius: 999px;
-  background: #38bdf8;
-  border: 2px solid #090d16;
-  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35);
+  background: var(--aether-accent, #38bdf8);
+  border: 2px solid var(--color-canvas, #090d16);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--aether-accent, #38bdf8) 35%, transparent);
   cursor: pointer;
   transition: transform 0.12s ease, background-color 0.12s ease;
 }
 
 input[type="range"].aether-slider::-webkit-slider-thumb:hover {
   transform: scale(1.12);
-  background: #7dd3fc;
+  background: var(--aether-accent-hover, #7dd3fc);
 }

@@ -9,6 +9,11 @@ import {
   type ReactNode,
 } from "react";
 import { listen } from "@tauri-apps/api/event";
+import {
+  clearWallpaper,
+  getWallpaperDataUrl,
+  pickWallpaperDialog,
+} from "../services/appearanceService";
 import { getPortableConfig, savePortableConfig } from "../services/configService";
 import {
   callHaService,
@@ -45,6 +50,7 @@ import {
 } from "../services/updaterService";
 import type {
   AetherPortableConfig,
+  AppearancePreferences,
   DeviceGroup,
   PcContextConfig,
   PcContextRule,
@@ -57,6 +63,11 @@ import type {
   ToastMessage,
   ToastSeverity,
 } from "../types/navigation";
+import {
+  DEFAULT_APPEARANCE,
+  applyAppearanceToDocument,
+  resolveAppearance,
+} from "../utils/appearance";
 import { getEntityDomain, isEntityActive } from "../utils/haEntities";
 
 const DEFAULT_PORTABLE_CONFIG: AetherPortableConfig = {
@@ -137,6 +148,11 @@ interface AppContextValue {
   savePcContextRule: (rule: PcContextRule) => Promise<void>;
   deletePcContextRule: (ruleId: string) => Promise<void>;
   togglePcContextRule: (ruleId: string, enabled: boolean) => Promise<void>;
+  wallpaperDataUrl: string | null;
+  updateAppearance: (patch: Partial<AppearancePreferences>) => void;
+  pickWallpaper: () => Promise<void>;
+  removeWallpaper: () => Promise<void>;
+  resetAppearance: () => Promise<void>;
   portableConfig: AetherPortableConfig;
   setPortableConfig: (config: AetherPortableConfig) => void;
   refreshPortableConfig: () => Promise<void>;
@@ -177,9 +193,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [pcContextActivity, setPcContextActivity] = useState<
     PcContextActivityEntry[]
   >([]);
+  const [wallpaperDataUrl, setWallpaperDataUrl] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const timersRef = useRef<Map<string, number>>(new Map());
+  const appearanceSaveTimerRef = useRef<number | null>(null);
   const wsClientRef = useRef<HaWebSocketClient | null>(null);
   const portableConfigRef = useRef<AetherPortableConfig>(portableConfig);
   const entitiesRef = useRef<Record<string, HaEntity>>(entities);
@@ -199,6 +217,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     portableConfigRef.current = portableConfig;
+    applyAppearanceToDocument(resolveAppearance(portableConfig.appearance));
   }, [portableConfig]);
 
   useEffect(() => {
@@ -1095,6 +1114,132 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [pushToast],
   );
 
+  const updateAppearance = useCallback(
+    (patch: Partial<AppearancePreferences>) => {
+      const prevConfig = portableConfigRef.current;
+      const current = resolveAppearance(prevConfig.appearance);
+      const nextAppearance: AppearancePreferences = resolveAppearance({
+        ...current,
+        ...patch,
+      });
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        appearance: nextAppearance,
+      };
+
+      setPortableConfig(nextConfig);
+      applyAppearanceToDocument(nextAppearance);
+
+      if (!isTauriRuntime()) {
+        return;
+      }
+
+      if (appearanceSaveTimerRef.current !== null) {
+        window.clearTimeout(appearanceSaveTimerRef.current);
+      }
+      appearanceSaveTimerRef.current = window.setTimeout(() => {
+        appearanceSaveTimerRef.current = null;
+        void savePortableConfig(portableConfigRef.current).catch(
+          (err: unknown) => {
+            pushToast({
+              severity: "error",
+              title: "Impossible d'enregistrer l'apparence",
+              description: String(err),
+            });
+          },
+        );
+      }, 250);
+    },
+    [pushToast],
+  );
+
+  const pickWallpaper = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      pushToast({
+        severity: "info",
+        title: "Disponible dans l'application Windows",
+        description:
+          "La sélection d'un fond d'écran local nécessite l'application Aether.",
+      });
+      return;
+    }
+
+    try {
+      const result = await pickWallpaperDialog();
+      if (result.cancelled || !result.dataUrl) {
+        return;
+      }
+      setWallpaperDataUrl(result.dataUrl);
+      pushToast({
+        severity: "success",
+        title: "Fond d'écran appliqué",
+        description: result.fileName
+          ? `Image « ${result.fileName} » enregistrée dans AppData.`
+          : undefined,
+      });
+    } catch (err: unknown) {
+      pushToast({
+        severity: "error",
+        title: "Impossible de charger l'image",
+        description: String(err),
+      });
+    }
+  }, [pushToast]);
+
+  const removeWallpaper = useCallback(async () => {
+    setWallpaperDataUrl(null);
+    if (!isTauriRuntime()) {
+      return;
+    }
+    try {
+      await clearWallpaper();
+      pushToast({
+        severity: "info",
+        title: "Fond d'écran supprimé",
+      });
+    } catch (err: unknown) {
+      pushToast({
+        severity: "error",
+        title: "Impossible de supprimer le fond d'écran",
+        description: String(err),
+      });
+    }
+  }, [pushToast]);
+
+  const resetAppearance = useCallback(async () => {
+    if (appearanceSaveTimerRef.current !== null) {
+      window.clearTimeout(appearanceSaveTimerRef.current);
+      appearanceSaveTimerRef.current = null;
+    }
+    const prevConfig = portableConfigRef.current;
+    const nextConfig: AetherPortableConfig = {
+      ...prevConfig,
+      appearance: { ...DEFAULT_APPEARANCE },
+    };
+    setPortableConfig(nextConfig);
+    setWallpaperDataUrl(null);
+    applyAppearanceToDocument(DEFAULT_APPEARANCE);
+
+    if (!isTauriRuntime()) {
+      return;
+    }
+    try {
+      await clearWallpaper();
+      await savePortableConfig(nextConfig);
+      pushToast({
+        severity: "success",
+        title: "Apparence réinitialisée",
+        description: "Les réglages par défaut d'Aether ont été restaurés.",
+      });
+    } catch (err: unknown) {
+      pushToast({
+        severity: "error",
+        title: "Erreur lors de la réinitialisation",
+        description: String(err),
+      });
+    }
+  }, [pushToast]);
+
   useEffect(() => {
     const timers = timersRef.current;
     return () => {
@@ -1500,6 +1645,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => {});
 
+    void getWallpaperDataUrl()
+      .then((url) => {
+        if (!cancelled) setWallpaperDataUrl(url);
+      })
+      .catch(() => {});
+
     getHaCredentialsStatus()
       .then((status) => {
         if (cancelled) return;
@@ -1568,6 +1719,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       savePcContextRule,
       deletePcContextRule,
       togglePcContextRule,
+      wallpaperDataUrl,
+      updateAppearance,
+      pickWallpaper,
+      removeWallpaper,
+      resetAppearance,
       portableConfig,
       setPortableConfig,
       refreshPortableConfig,
@@ -1613,6 +1769,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       savePcContextRule,
       deletePcContextRule,
       togglePcContextRule,
+      wallpaperDataUrl,
+      updateAppearance,
+      pickWallpaper,
+      removeWallpaper,
+      resetAppearance,
       portableConfig,
       refreshPortableConfig,
       toasts,
