@@ -50,6 +50,8 @@ pub struct AetherPortableConfig {
     pub automations: Vec<AutomationRule>,
     #[serde(default)]
     pub shortcuts: Vec<ShortcutBinding>,
+    #[serde(default)]
+    pub pc_context: PcContextConfig,
 }
 
 impl Default for AetherPortableConfig {
@@ -63,6 +65,7 @@ impl Default for AetherPortableConfig {
             scenes: Vec::new(),
             automations: Vec::new(),
             shortcuts: Vec::new(),
+            pc_context: PcContextConfig::default(),
         }
     }
 }
@@ -170,6 +173,51 @@ pub struct ShortcutBinding {
     #[serde(default)]
     pub target_id: Option<String>,
     pub enabled: bool,
+}
+
+fn default_idle_threshold_minutes() -> u32 {
+    5
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PcContextConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_idle_threshold_minutes")]
+    pub idle_threshold_minutes: u32,
+    #[serde(default)]
+    pub rules: Vec<PcContextRule>,
+}
+
+impl Default for PcContextConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            idle_threshold_minutes: default_idle_threshold_minutes(),
+            rules: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PcContextRule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub trigger: String,
+    #[serde(default)]
+    pub process_filter: Option<String>,
+    pub target_type: String,
+    pub target_id: String,
+    pub action_state: String,
+    #[serde(default)]
+    pub brightness: Option<u8>,
+    #[serde(default)]
+    pub rgb_color: Option<[u8; 3]>,
+    #[serde(default = "default_true")]
+    pub restore_on_end: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -447,6 +495,87 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
         }
     }
 
+    if !(1..=240).contains(&config.pc_context.idle_threshold_minutes) {
+        return Err(format!(
+            "Seuil d'inactivité PC invalide : {} min (attendu : 1 à 240).",
+            config.pc_context.idle_threshold_minutes
+        ));
+    }
+
+    let valid_pc_triggers = [
+        "session_locked",
+        "idle",
+        "on_air",
+        "fullscreen",
+        "app_active",
+    ];
+    let valid_pc_targets = ["entity", "group", "scene"];
+    let mut seen_pc_rules = HashSet::new();
+    for rule in &config.pc_context.rules {
+        if !is_valid_id(&rule.id) {
+            return Err(format!(
+                "Identifiant de règle PC contextuelle invalide : '{}'.",
+                rule.id
+            ));
+        }
+        if !seen_pc_rules.insert(rule.id.as_str()) {
+            return Err(format!(
+                "Identifiant de règle PC contextuelle en doublon : '{}'.",
+                rule.id
+            ));
+        }
+        if rule.name.trim().is_empty() || rule.name.len() > 100 {
+            return Err(format!(
+                "Nom de règle PC invalide pour '{}' (1 à 100 caractères requis).",
+                rule.id
+            ));
+        }
+        if !valid_pc_triggers.contains(&rule.trigger.as_str()) {
+            return Err(format!(
+                "Déclencheur PC inconnu '{}' dans '{}'.",
+                rule.trigger, rule.name
+            ));
+        }
+        if rule.trigger == "app_active"
+            && rule
+                .process_filter
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+        {
+            return Err(format!(
+                "Nom de processus requis pour la règle '{}'.",
+                rule.name
+            ));
+        }
+        if !valid_pc_targets.contains(&rule.target_type.as_str()) {
+            return Err(format!(
+                "Type de cible PC inconnu '{}' dans '{}'.",
+                rule.target_type, rule.name
+            ));
+        }
+        if rule.target_type == "entity" {
+            if !is_valid_entity_id(&rule.target_id) {
+                return Err(format!(
+                    "Entité cible invalide '{}' dans '{}'.",
+                    rule.target_id, rule.name
+                ));
+            }
+        } else if !is_valid_id(&rule.target_id) {
+            return Err(format!(
+                "Identifiant cible invalide '{}' dans '{}'.",
+                rule.target_id, rule.name
+            ));
+        }
+        if rule.action_state != "on" && rule.action_state != "off" {
+            return Err(format!(
+                "État d'action invalide '{}' dans '{}' (attendu : 'on' ou 'off').",
+                rule.action_state, rule.name
+            ));
+        }
+    }
+
     Ok(())
 }
 
@@ -590,6 +719,7 @@ pub fn save_portable_config(
     crate::tray::sync_minimize_to_tray_state(&app, config.system.minimize_to_tray);
     let _ = crate::tray::rebuild_tray_menu(&app);
     let _ = crate::shortcuts::sync_shortcuts(&app, &config.shortcuts);
+    crate::pc_context::sync_idle_threshold(&app, config.pc_context.idle_threshold_minutes);
     Ok(ConfigSummary::from(&config))
 }
 
@@ -662,6 +792,7 @@ pub async fn import_config_dialog(app: AppHandle) -> Result<ImportResult, String
     crate::tray::sync_minimize_to_tray_state(&app, config.system.minimize_to_tray);
     let _ = crate::tray::rebuild_tray_menu(&app);
     let _ = crate::shortcuts::sync_shortcuts(&app, &config.shortcuts);
+    crate::pc_context::sync_idle_threshold(&app, config.pc_context.idle_threshold_minutes);
     let summary = ConfigSummary::from(&config);
 
     Ok(ImportResult {
@@ -747,6 +878,23 @@ mod tests {
                 target_id: Some("grp-bureau".to_string()),
                 enabled: true,
             }],
+            pc_context: PcContextConfig {
+                enabled: true,
+                idle_threshold_minutes: 5,
+                rules: vec![PcContextRule {
+                    id: "pc-on-air".to_string(),
+                    name: "Voyant On-Air".to_string(),
+                    enabled: true,
+                    trigger: "on_air".to_string(),
+                    process_filter: None,
+                    target_type: "entity".to_string(),
+                    target_id: "light.bureau_govee".to_string(),
+                    action_state: "on".to_string(),
+                    brightness: Some(255),
+                    rgb_color: Some([255, 32, 32]),
+                    restore_on_end: true,
+                }],
+            },
         }
     }
 

@@ -1,4 +1,5 @@
 import { Sparkles, Zap } from "lucide-react";
+import { PcContextCard } from "../components/pc/PcContextCard";
 import { Card } from "../components/ui/Card";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import { useAppStore } from "../stores/appStore";
@@ -15,7 +16,10 @@ export function AutomationsPage() {
   );
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+    <div className="space-y-6">
+      <PcContextCard />
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
       <Card
         title="Scènes d'ambiance"
         subtitle="Capturez et appliquez l'état de plusieurs appareils en un clic."
@@ -90,6 +94,7 @@ export function AutomationsPage() {
           </ul>
         )}
       </Card>
+      </div>
     </div>
   );
 }

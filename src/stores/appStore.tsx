@@ -19,6 +19,15 @@ import {
 } from "../services/haService";
 import { HaWebSocketClient } from "../services/haWebSocket";
 import {
+  DEFAULT_PC_CONTEXT_CONFIG,
+  INITIAL_PC_CONTEXT_SNAPSHOT,
+  getPcContextSnapshot,
+  setPcContextIdleThreshold,
+  type PcContextActivityEntry,
+  type PcContextEventPayload,
+  type PcContextSnapshot,
+} from "../services/pcContextService";
+import {
   EMPTY_SHORTCUT_REPORT,
   getShortcutSyncStatus,
   type ShortcutSyncReport,
@@ -37,6 +46,8 @@ import {
 import type {
   AetherPortableConfig,
   DeviceGroup,
+  PcContextConfig,
+  PcContextRule,
   ShortcutBinding,
 } from "../types/config";
 import type { HaArea, HaCredentialsStatus, HaEntity } from "../types/ha";
@@ -118,6 +129,14 @@ interface AppContextValue {
   deleteShortcut: (shortcutId: string) => Promise<void>;
   toggleShortcutEnabled: (shortcutId: string, enabled: boolean) => Promise<void>;
   refreshShortcutStatus: () => Promise<void>;
+  pcContext: PcContextSnapshot;
+  pcContextActivity: PcContextActivityEntry[];
+  updatePcContextSettings: (
+    patch: Partial<Pick<PcContextConfig, "enabled" | "idleThresholdMinutes">>,
+  ) => Promise<void>;
+  savePcContextRule: (rule: PcContextRule) => Promise<void>;
+  deletePcContextRule: (ruleId: string) => Promise<void>;
+  togglePcContextRule: (ruleId: string, enabled: boolean) => Promise<void>;
   portableConfig: AetherPortableConfig;
   setPortableConfig: (config: AetherPortableConfig) => void;
   refreshPortableConfig: () => Promise<void>;
@@ -152,6 +171,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [shortcutStatus, setShortcutStatus] = useState<ShortcutSyncReport>(
     EMPTY_SHORTCUT_REPORT,
   );
+  const [pcContext, setPcContext] = useState<PcContextSnapshot>(
+    INITIAL_PC_CONTEXT_SNAPSHOT,
+  );
+  const [pcContextActivity, setPcContextActivity] = useState<
+    PcContextActivityEntry[]
+  >([]);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const timersRef = useRef<Map<string, number>>(new Map());
@@ -159,6 +184,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const portableConfigRef = useRef<AetherPortableConfig>(portableConfig);
   const entitiesRef = useRef<Record<string, HaEntity>>(entities);
   const updateHandleRef = useRef<PendingUpdateHandle | null>(null);
+  const pcRuleSnapshotsRef = useRef<
+    Map<
+      string,
+      Array<{
+        entityId: string;
+        wasOn: boolean;
+        brightness?: number;
+        rgbColor?: [number, number, number];
+        colorTempKelvin?: number;
+      }>
+    >
+  >(new Map());
 
   useEffect(() => {
     portableConfigRef.current = portableConfig;
@@ -876,6 +913,172 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [pushToast],
   );
 
+  const pushPcActivity = useCallback((ruleName: string, summary: string) => {
+    const now = new Date();
+    const timestamp = now.toLocaleTimeString("fr-FR", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    const id = `${now.getTime()}-${Math.random().toString(36).slice(2, 6)}`;
+    setPcContextActivity((prev) => [
+      { id, timestamp, ruleName, summary },
+      ...prev.slice(0, 14),
+    ]);
+  }, []);
+
+  const updatePcContextSettings = useCallback(
+    async (
+      patch: Partial<Pick<PcContextConfig, "enabled" | "idleThresholdMinutes">>,
+    ) => {
+      const prevConfig = portableConfigRef.current;
+      const curPc = prevConfig.pcContext ?? DEFAULT_PC_CONTEXT_CONFIG;
+      const nextPc: PcContextConfig = {
+        ...curPc,
+        ...patch,
+      };
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        pcContext: nextPc,
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        return;
+      }
+
+      try {
+        await savePortableConfig(nextConfig);
+        if (typeof patch.idleThresholdMinutes === "number") {
+          await setPcContextIdleThreshold(patch.idleThresholdMinutes);
+        }
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible d'enregistrer les réglages du pont PC",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
+
+  const savePcContextRule = useCallback(
+    async (rule: PcContextRule) => {
+      const prevConfig = portableConfigRef.current;
+      const curPc = prevConfig.pcContext ?? DEFAULT_PC_CONTEXT_CONFIG;
+      const exists = curPc.rules.some((r) => r.id === rule.id);
+      const nextRules = exists
+        ? curPc.rules.map((r) => (r.id === rule.id ? rule : r))
+        : [...curPc.rules, rule];
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        pcContext: {
+          ...curPc,
+          rules: nextRules,
+        },
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        return;
+      }
+
+      try {
+        await savePortableConfig(nextConfig);
+        pushToast({
+          severity: "success",
+          title: exists ? "Règle PC mise à jour" : "Règle PC créée",
+          description: `« ${rule.name} » enregistrée.`,
+        });
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible d'enregistrer la règle PC",
+          description: String(err),
+        });
+        throw err;
+      }
+    },
+    [pushToast],
+  );
+
+  const deletePcContextRule = useCallback(
+    async (ruleId: string) => {
+      const prevConfig = portableConfigRef.current;
+      const curPc = prevConfig.pcContext ?? DEFAULT_PC_CONTEXT_CONFIG;
+      const target = curPc.rules.find((r) => r.id === ruleId);
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        pcContext: {
+          ...curPc,
+          rules: curPc.rules.filter((r) => r.id !== ruleId),
+        },
+      };
+
+      pcRuleSnapshotsRef.current.delete(ruleId);
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        return;
+      }
+
+      try {
+        await savePortableConfig(nextConfig);
+        pushToast({
+          severity: "info",
+          title: "Règle PC supprimée",
+          description: target ? `« ${target.name} » a été retirée.` : undefined,
+        });
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible de supprimer la règle PC",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
+
+  const togglePcContextRule = useCallback(
+    async (ruleId: string, enabled: boolean) => {
+      const prevConfig = portableConfigRef.current;
+      const curPc = prevConfig.pcContext ?? DEFAULT_PC_CONTEXT_CONFIG;
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        pcContext: {
+          ...curPc,
+          rules: curPc.rules.map((r) =>
+            r.id === ruleId ? { ...r, enabled } : r,
+          ),
+        },
+      };
+
+      if (!enabled) {
+        pcRuleSnapshotsRef.current.delete(ruleId);
+      }
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        return;
+      }
+
+      try {
+        await savePortableConfig(nextConfig);
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible de modifier la règle PC",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
+
   useEffect(() => {
     const timers = timersRef.current;
     return () => {
@@ -1018,6 +1221,249 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [callService, toggleEntity, toggleGroup]);
 
   useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    let unlistenSnapshot: (() => void) | null = null;
+    let unlistenEvent: (() => void) | null = null;
+    let active = true;
+
+    const matchesProcess = (
+      filter: string | null | undefined,
+      processName: string | null | undefined,
+    ): boolean => {
+      const trimmed = filter?.trim().toLowerCase();
+      if (!trimmed) return true;
+      if (!processName) return false;
+      return processName.toLowerCase() === trimmed;
+    };
+
+    const resolveRuleEntityIds = (
+      rule: PcContextRule,
+      cfg: AetherPortableConfig,
+    ): string[] => {
+      if (rule.targetType === "entity") {
+        return [rule.targetId];
+      }
+      if (rule.targetType === "group") {
+        const grp = cfg.groups.find((g) => g.id === rule.targetId);
+        return grp ? grp.entityIds : [];
+      }
+      return [];
+    };
+
+    const triggerRuleStart = (
+      rule: PcContextRule,
+      cfg: AetherPortableConfig,
+      reason: string,
+    ) => {
+      if (rule.targetType === "scene") {
+        const scene = cfg.scenes.find((s) => s.id === rule.targetId);
+        if (!scene) return;
+        pushPcActivity(rule.name, `${reason} → scène « ${scene.name} »`);
+        void Promise.allSettled(
+          scene.actions.map((action) => {
+            const domain = getEntityDomain(action.entityId);
+            const service = action.state === "on" ? "turn_on" : "turn_off";
+            const data: Record<string, unknown> = {
+              entity_id: action.entityId,
+            };
+            if (action.state === "on") {
+              if (typeof action.brightness === "number") {
+                data.brightness = action.brightness;
+              }
+              if (typeof action.colorTempKelvin === "number") {
+                data.color_temp_kelvin = action.colorTempKelvin;
+              }
+              if (Array.isArray(action.rgbColor)) {
+                data.rgb_color = action.rgbColor;
+              }
+            }
+            return callService(domain, service, data);
+          }),
+        );
+        return;
+      }
+
+      const entityIds = resolveRuleEntityIds(rule, cfg);
+      if (entityIds.length === 0) return;
+
+      if (rule.restoreOnEnd && !pcRuleSnapshotsRef.current.has(rule.id)) {
+        const captured = entityIds.map((entityId) => {
+          const ent = entitiesRef.current[entityId];
+          const wasOn = ent ? isEntityActive(ent) : false;
+          const attrs = ent?.attributes;
+          return {
+            entityId,
+            wasOn,
+            brightness:
+              typeof attrs?.brightness === "number"
+                ? attrs.brightness
+                : undefined,
+            rgbColor: Array.isArray(attrs?.rgb_color)
+              ? ([
+                  attrs.rgb_color[0],
+                  attrs.rgb_color[1],
+                  attrs.rgb_color[2],
+                ] as [number, number, number])
+              : undefined,
+            colorTempKelvin:
+              typeof attrs?.color_temp_kelvin === "number"
+                ? attrs.color_temp_kelvin
+                : undefined,
+          };
+        });
+        pcRuleSnapshotsRef.current.set(rule.id, captured);
+      }
+
+      const service = rule.actionState === "on" ? "turn_on" : "turn_off";
+      pushPcActivity(
+        rule.name,
+        `${reason} → ${rule.actionState === "on" ? "Allumer" : "Éteindre"} (${entityIds.length})`,
+      );
+
+      void Promise.allSettled(
+        entityIds.map((entityId) => {
+          const domain = getEntityDomain(entityId);
+          const data: Record<string, unknown> = { entity_id: entityId };
+          if (service === "turn_on" && domain === "light") {
+            if (typeof rule.brightness === "number") {
+              data.brightness = rule.brightness;
+            }
+            if (Array.isArray(rule.rgbColor)) {
+              data.rgb_color = rule.rgbColor;
+            }
+          }
+          return callService(domain, service, data);
+        }),
+      );
+    };
+
+    const triggerRuleEnd = (rule: PcContextRule, reason: string) => {
+      if (!rule.restoreOnEnd) return;
+      const snapshot = pcRuleSnapshotsRef.current.get(rule.id);
+      if (!snapshot || snapshot.length === 0) return;
+      pcRuleSnapshotsRef.current.delete(rule.id);
+
+      pushPcActivity(
+        rule.name,
+        `${reason} → restauration snapshot (${snapshot.length})`,
+      );
+
+      void Promise.allSettled(
+        snapshot.map((entry) => {
+          const domain = getEntityDomain(entry.entityId);
+          if (!entry.wasOn) {
+            return callService(domain, "turn_off", {
+              entity_id: entry.entityId,
+            });
+          }
+          const data: Record<string, unknown> = { entity_id: entry.entityId };
+          if (domain === "light") {
+            if (typeof entry.brightness === "number") {
+              data.brightness = entry.brightness;
+            }
+            if (entry.rgbColor) {
+              data.rgb_color = entry.rgbColor;
+            } else if (typeof entry.colorTempKelvin === "number") {
+              data.color_temp_kelvin = entry.colorTempKelvin;
+            }
+          }
+          return callService(domain, "turn_on", data);
+        }),
+      );
+    };
+
+    void listen<PcContextSnapshot>("aether:pc-context-snapshot", (event) => {
+      setPcContext(event.payload);
+    }).then((fn) => {
+      if (active) unlistenSnapshot = fn;
+      else fn();
+    });
+
+    void listen<PcContextEventPayload>("aether:pc-context-event", (event) => {
+      const payload = event.payload;
+      const cfg = portableConfigRef.current;
+      const pcCfg = cfg.pcContext ?? DEFAULT_PC_CONTEXT_CONFIG;
+      if (!pcCfg.enabled) return;
+
+      for (const rule of pcCfg.rules) {
+        if (!rule.enabled) continue;
+
+        if (
+          rule.trigger === "session_locked" &&
+          payload.event === "session_locked"
+        ) {
+          triggerRuleStart(rule, cfg, "Session verrouillée");
+        } else if (
+          rule.trigger === "session_locked" &&
+          payload.event === "session_unlocked"
+        ) {
+          triggerRuleEnd(rule, "Session déverrouillée");
+        } else if (rule.trigger === "idle" && payload.event === "idle_start") {
+          triggerRuleStart(rule, cfg, "PC inactif");
+        } else if (rule.trigger === "idle" && payload.event === "idle_end") {
+          triggerRuleEnd(rule, "Activité reprise");
+        } else if (
+          rule.trigger === "on_air" &&
+          payload.event === "on_air_start"
+        ) {
+          triggerRuleStart(rule, cfg, "Réunion On-Air démarrée");
+        } else if (
+          rule.trigger === "on_air" &&
+          payload.event === "on_air_end"
+        ) {
+          triggerRuleEnd(rule, "Réunion On-Air terminée");
+        } else if (
+          rule.trigger === "fullscreen" &&
+          payload.event === "fullscreen_start" &&
+          matchesProcess(rule.processFilter, payload.snapshot.foregroundProcess)
+        ) {
+          triggerRuleStart(rule, cfg, "Plein écran détecté");
+        } else if (
+          rule.trigger === "fullscreen" &&
+          payload.event === "fullscreen_end"
+        ) {
+          triggerRuleEnd(rule, "Sortie du plein écran");
+        } else if (
+          rule.trigger === "app_active" &&
+          payload.event === "app_changed"
+        ) {
+          const wasMatch = matchesProcess(
+            rule.processFilter,
+            payload.previousProcess,
+          );
+          const isMatch = matchesProcess(
+            rule.processFilter,
+            payload.snapshot.foregroundProcess,
+          );
+          if (!wasMatch && isMatch) {
+            triggerRuleStart(
+              rule,
+              cfg,
+              `${payload.snapshot.foregroundProcess ?? "App"} au premier plan`,
+            );
+          } else if (wasMatch && !isMatch) {
+            triggerRuleEnd(
+              rule,
+              `Sortie de ${payload.previousProcess ?? "l'application"}`,
+            );
+          }
+        }
+      }
+    }).then((fn) => {
+      if (active) unlistenEvent = fn;
+      else fn();
+    });
+
+    return () => {
+      active = false;
+      unlistenSnapshot?.();
+      unlistenEvent?.();
+    };
+  }, [callService, pushPcActivity]);
+
+  useEffect(() => {
     void refreshPortableConfig();
     if (!isTauriRuntime()) {
       return;
@@ -1031,6 +1477,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       .catch(() => {});
 
     void refreshShortcutStatus();
+
+    void getPcContextSnapshot()
+      .then((snap) => {
+        if (!cancelled) setPcContext(snap);
+      })
+      .catch(() => {});
 
     getHaCredentialsStatus()
       .then((status) => {
@@ -1094,6 +1546,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deleteShortcut,
       toggleShortcutEnabled,
       refreshShortcutStatus,
+      pcContext,
+      pcContextActivity,
+      updatePcContextSettings,
+      savePcContextRule,
+      deletePcContextRule,
+      togglePcContextRule,
       portableConfig,
       setPortableConfig,
       refreshPortableConfig,
@@ -1133,6 +1591,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deleteShortcut,
       toggleShortcutEnabled,
       refreshShortcutStatus,
+      pcContext,
+      pcContextActivity,
+      updatePcContextSettings,
+      savePcContextRule,
+      deletePcContextRule,
+      togglePcContextRule,
       portableConfig,
       refreshPortableConfig,
       toasts,
