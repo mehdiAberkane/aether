@@ -3,6 +3,7 @@ mod ha;
 mod pc_context;
 mod shortcuts;
 mod tray;
+mod window_state;
 
 use tauri::RunEvent;
 use tauri_plugin_autostart::MacosLauncher;
@@ -25,12 +26,16 @@ pub fn run() {
         ))
         .plugin(shortcuts::build_plugin())
         .setup(|app| {
+            window_state::setup_window_state(app)?;
             tray::setup_tray(app)?;
             shortcuts::setup_shortcuts(app)?;
             pc_context::setup_pc_context(app)?;
             Ok(())
         })
-        .on_window_event(tray::handle_window_event)
+        .on_window_event(|window, event| {
+            window_state::handle_window_event(window, event);
+            tray::handle_window_event(window, event);
+        })
         .invoke_handler(tauri::generate_handler![
             greet,
             config::get_portable_config,
@@ -59,6 +64,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
+            window_state::persist_window_state(app_handle);
             shortcuts::unregister_all_shortcuts(app_handle);
             pc_context::stop_pc_context(app_handle);
         }
