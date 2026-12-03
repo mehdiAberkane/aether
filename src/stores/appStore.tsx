@@ -190,7 +190,9 @@ function isTauriRuntime(): boolean {
 export function AppProvider({ children }: { children: ReactNode }) {
   const [activePage, setActivePage] = useState<NavPageId>("dashboard");
   const [searchQuery, setSearchQuery] = useState("");
-  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [appVersion, setAppVersion] = useState(
+    typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.0.0",
+  );
   const [updateState, setUpdateState] =
     useState<UpdateState>(INITIAL_UPDATE_STATE);
   const [haStatus, setHaStatus] = useState<HaConnectionStatus>("disconnected");

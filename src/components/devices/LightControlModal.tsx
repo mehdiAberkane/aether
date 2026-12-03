@@ -176,6 +176,11 @@ export function LightControlModal({ entity, onClose }: LightControlModalProps) {
               value={brightnessPct}
               unit=" %"
               onChange={scheduleBrightness}
+              onCommit={(pct) => {
+                void setLightState(entity.entity_id, {
+                  brightness: Math.max(1, Math.min(255, Math.round((pct / 100) * 255))),
+                });
+              }}
             />
           </div>
         )}
@@ -198,6 +203,11 @@ export function LightControlModal({ entity, onClose }: LightControlModalProps) {
               value={clampedKelvin}
               unit=" K"
               onChange={scheduleKelvin}
+              onCommit={(kelvin) => {
+                void setLightState(entity.entity_id, {
+                  color_temp_kelvin: kelvin,
+                });
+              }}
             />
             <div className="flex justify-between text-[11px] text-slate-500">
               <span>Blanc chaud ({caps.minKelvin} K)</span>
