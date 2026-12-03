@@ -57,7 +57,7 @@ cargo audit
 
 Pour activer le flux **PR → CI verte → auto-merge** sur `main` :
 1. **Settings → General → Pull Requests** : cocher **Allow auto-merge** et **Automatically delete head branches**.
-2. **Settings → Branches** sur `main` : activer **Require status checks to pass before merging** (`checks`, `gitleaks`, `workflows`, `dependency-review`).
+2. **Settings → Branches** sur `main` : activer **Require status checks to pass before merging** (`checks`, `gitleaks`, `workflows`, `dependency-review`, `analyze (javascript-typescript, ubuntu-latest)`, `analyze (rust, windows-latest)`, `analyze (actions, ubuntu-latest)`) ainsi que **Do not allow bypassing the above settings** (`enforce_admins: true`).
 3. Sur une Pull Request : activer l'auto-merge via l'interface GitHub ou `gh pr merge --auto --squash`.
 
 ### Publication d'une release Windows (`.exe` / `.msi`) & mises à jour signées
