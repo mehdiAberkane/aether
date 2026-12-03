@@ -189,6 +189,7 @@ export function createMockHomeAssistantDataset(
       "above_horizon",
       {
         friendly_name: "Soleil",
+        elevation: 28.4,
       },
       ts,
     ),

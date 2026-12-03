@@ -56,6 +56,7 @@ import type {
   AetherPortableConfig,
   AppearancePreferences,
   AutomationRule,
+  CircadianConfig,
   DeviceGroup,
   PcContextConfig,
   PcContextRule,
@@ -75,6 +76,13 @@ import {
   formatDateMinuteKey,
   type AutomationExecutionLog,
 } from "../utils/automationEngine";
+import {
+  DEFAULT_CIRCADIAN_CONFIG,
+  clampKelvinForEntity,
+  computeCircadianTarget,
+  isLightSignificantlyDifferent,
+  resolveCircadianConfig,
+} from "../utils/circadianEngine";
 import { getEntityDomain, isEntityActive } from "../utils/haEntities";
 import {
   applyMockHaService,
@@ -170,6 +178,10 @@ interface AppContextValue {
   pickWallpaper: () => Promise<void>;
   removeWallpaper: () => Promise<void>;
   resetAppearance: () => Promise<void>;
+  circadianPauses: Record<string, number>;
+  updateCircadianConfig: (patch: Partial<CircadianConfig>) => Promise<void>;
+  applyCircadianNow: () => Promise<void>;
+  resumeCircadianEntity: (entityId: string) => void;
   portableConfig: AetherPortableConfig;
   setPortableConfig: (config: AetherPortableConfig) => void;
   refreshPortableConfig: () => Promise<void>;
@@ -209,6 +221,12 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     AutomationExecutionLog[]
   >([]);
   const [wallpaperDataUrl, setWallpaperDataUrl] = useState<string | null>(null);
+  const [circadianPauses, setCircadianPauses] = useState<Record<string, number>>({});
+  const circadianPausesRef = useRef<Record<string, number>>({});
+  const lastCircadianWriteAtRef = useRef<Record<string, number>>({});
+  const lastCircadianTargetRef = useRef<
+    Record<string, { kelvin: number; brightness: number }>
+  >({});
 
   const appearanceSaveTimerRef = useRef<number | null>(null);
   const lastTimeTriggerRef = useRef<Map<string, string>>(new Map());
@@ -592,8 +610,153 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     [callService],
   );
 
+  const pauseCircadianForEntities = useCallback(
+    (entityIds: string[]) => {
+      const cfg = resolveCircadianConfig(portableConfigRef.current.circadian);
+      if (!cfg.enabled || cfg.entityIds.length === 0) {
+        return;
+      }
+      const managed = entityIds.filter((id) => cfg.entityIds.includes(id));
+      if (managed.length === 0) {
+        return;
+      }
+      const untilMs = Date.now() + cfg.manualOverrideMinutes * 60_000;
+      const nextPauses = { ...circadianPausesRef.current };
+      let newlyPaused = false;
+      for (const id of managed) {
+        if (!nextPauses[id] || nextPauses[id] <= Date.now()) {
+          newlyPaused = true;
+        }
+        nextPauses[id] = untilMs;
+      }
+      circadianPausesRef.current = nextPauses;
+      setCircadianPauses(nextPauses);
+      if (newlyPaused) {
+        pushToast({
+          severity: "info",
+          title: "Rythme Solaire mis en pause",
+          description: `Modification manuelle détectée — reprise automatique dans ${cfg.manualOverrideMinutes} min.`,
+        });
+      }
+    },
+    [pushToast],
+  );
+
+  const resumeCircadianEntity = useCallback((entityId: string) => {
+    if (!(entityId in circadianPausesRef.current)) {
+      return;
+    }
+    const nextPauses = { ...circadianPausesRef.current };
+    delete nextPauses[entityId];
+    circadianPausesRef.current = nextPauses;
+    setCircadianPauses(nextPauses);
+  }, []);
+
+  const updateCircadianConfig = useCallback(
+    async (patch: Partial<CircadianConfig>) => {
+      const prevConfig = portableConfigRef.current;
+      const merged = resolveCircadianConfig({
+        ...(prevConfig.circadian ?? DEFAULT_CIRCADIAN_CONFIG),
+        ...patch,
+      });
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        circadian: merged,
+      };
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        return;
+      }
+      try {
+        await savePortableConfig(nextConfig);
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible d'enregistrer le Rythme Solaire",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
+
+  const applyCircadianTick = useCallback(
+    async (force = false) => {
+      const cfg = resolveCircadianConfig(portableConfigRef.current.circadian);
+      if ((!cfg.enabled && !force) || cfg.entityIds.length === 0) {
+        return;
+      }
+      const snapshot = entityStore.getSnapshot();
+      const target = computeCircadianTarget(cfg, snapshot["sun.sun"]);
+      const nowMs = Date.now();
+
+      // Nettoyer les pauses expirées
+      let pausesChanged = false;
+      const nextPauses = { ...circadianPausesRef.current };
+      for (const [id, until] of Object.entries(nextPauses)) {
+        if (until <= nowMs) {
+          delete nextPauses[id];
+          pausesChanged = true;
+        }
+      }
+      if (pausesChanged) {
+        circadianPausesRef.current = nextPauses;
+        setCircadianPauses(nextPauses);
+      }
+
+      const calls: Array<Promise<unknown>> = [];
+      for (const entityId of cfg.entityIds) {
+        if (!force && (nextPauses[entityId] ?? 0) > nowMs) {
+          continue;
+        }
+        const ent = snapshot[entityId];
+        if (!ent || ent.state !== "on" || getEntityDomain(entityId) !== "light") {
+          continue;
+        }
+        const clampedKelvin = clampKelvinForEntity(target.colorTempKelvin, ent);
+        if (
+          !force &&
+          !isLightSignificantlyDifferent(ent, clampedKelvin, target.brightness255)
+        ) {
+          continue;
+        }
+        lastCircadianWriteAtRef.current[entityId] = nowMs;
+        lastCircadianTargetRef.current[entityId] = {
+          kelvin: clampedKelvin,
+          brightness: target.brightness255,
+        };
+        calls.push(
+          callService("light", "turn_on", {
+            entity_id: entityId,
+            color_temp_kelvin: clampedKelvin,
+            brightness: target.brightness255,
+            transition: 3,
+          }),
+        );
+      }
+
+      if (calls.length > 0) {
+        await Promise.allSettled(calls);
+      }
+    },
+    [callService],
+  );
+
+  const applyCircadianNow = useCallback(async () => {
+    circadianPausesRef.current = {};
+    setCircadianPauses({});
+    await applyCircadianTick(true);
+    pushToast({
+      severity: "success",
+      title: "Rythme Solaire appliqué",
+      description: "Les lampes allumées ont été ajustées à la courbe solaire actuelle.",
+    });
+  }, [applyCircadianTick, pushToast]);
+
   const setLightState = useCallback(
     async (entityId: string, update: LightStateUpdate) => {
+      pauseCircadianForEntities([entityId]);
       const previous = entityStore.getEntity(entityId);
 
       entityStore.patchEntity(entityId, (cur) => ({
@@ -624,7 +787,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
         }
       }
     },
-    [callService],
+    [callService, pauseCircadianForEntities],
   );
 
   const toggleFavorite = useCallback(
@@ -905,6 +1068,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
         (id) => getEntityDomain(id) === "light",
       );
       if (lightIds.length === 0) return;
+      pauseCircadianForEntities(lightIds);
 
       entityStore.patchEntities(lightIds, (cur) => ({
         ...cur,
@@ -932,7 +1096,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
         ),
       );
     },
-    [callService],
+    [callService, pauseCircadianForEntities],
   );
 
   const pushAutomationLog = useCallback(
@@ -2133,6 +2297,64 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     return entityStore.subscribeAll(handleEntitiesChange);
   }, [executeAutomation]);
 
+  // Boucle d'éclairage circadien adaptatif (toutes les 60 s) + détection de
+  // modification manuelle externe sur les lampes suivies.
+  useEffect(() => {
+    if (haStatus !== "connected") {
+      return;
+    }
+    const cfg = resolveCircadianConfig(portableConfig.circadian);
+    if (!cfg.enabled || cfg.entityIds.length === 0) {
+      return;
+    }
+
+    void applyCircadianTick(false);
+    const interval = window.setInterval(() => {
+      void applyCircadianTick(false);
+    }, 60_000);
+
+    const unsubscribe = entityStore.subscribeAll(() => {
+      const nowMs = Date.now();
+      const snapshot = entityStore.getSnapshot();
+      const manuallyChanged: string[] = [];
+
+      for (const entityId of cfg.entityIds) {
+        const lastWrite = lastCircadianWriteAtRef.current[entityId] ?? 0;
+        if (nowMs - lastWrite < 5_000) {
+          continue;
+        }
+        const lastTarget = lastCircadianTargetRef.current[entityId];
+        const ent = snapshot[entityId];
+        if (!lastTarget || !ent || ent.state !== "on") {
+          continue;
+        }
+        if (
+          isLightSignificantlyDifferent(
+            ent,
+            lastTarget.kelvin,
+            lastTarget.brightness,
+          )
+        ) {
+          manuallyChanged.push(entityId);
+        }
+      }
+
+      if (manuallyChanged.length > 0) {
+        pauseCircadianForEntities(manuallyChanged);
+      }
+    });
+
+    return () => {
+      window.clearInterval(interval);
+      unsubscribe();
+    };
+  }, [
+    haStatus,
+    portableConfig.circadian,
+    applyCircadianTick,
+    pauseCircadianForEntities,
+  ]);
+
   // Moteur d'automatisations : déclencheur au démarrage d'Aether (une fois HA connecté).
   useEffect(() => {
     if (haStatus !== "connected" || appStartTriggeredRef.current) {
@@ -2395,6 +2617,10 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       pickWallpaper,
       removeWallpaper,
       resetAppearance,
+      circadianPauses,
+      updateCircadianConfig,
+      applyCircadianNow,
+      resumeCircadianEntity,
       portableConfig,
       setPortableConfig,
       refreshPortableConfig,
@@ -2453,6 +2679,10 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       pickWallpaper,
       removeWallpaper,
       resetAppearance,
+      circadianPauses,
+      updateCircadianConfig,
+      applyCircadianNow,
+      resumeCircadianEntity,
       portableConfig,
       refreshPortableConfig,
     ],
