@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  FlaskConical,
   KeyRound,
   PlugZap,
   RefreshCw,
@@ -27,6 +28,9 @@ export function HaConnectionCard() {
     haStatus,
     haVersion,
     haError,
+    mockMode,
+    enableMockMode,
+    disableMockMode,
     haCredentialsStatus,
     saveAndConnectHa,
     clearAndDisconnectHa,
@@ -291,15 +295,53 @@ export function HaConnectionCard() {
         {haStatus === "connected" && (
           <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-2.5 text-xs text-slate-300">
             <span>
-              Flux WebSocket temps réel actif —{" "}
+              {mockMode
+                ? "Simulateur hors-ligne actif — "
+                : "Flux WebSocket temps réel actif — "}
               <strong className="text-slate-100">
                 {Object.keys(entities).length}
               </strong>{" "}
               entité(s) synchronisée(s)
             </span>
-            <span className="font-mono text-slate-400">state_changed</span>
+            <span className="font-mono text-slate-400">
+              {mockMode ? "mock_sandbox" : "state_changed"}
+            </span>
           </div>
         )}
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-500/25 bg-violet-500/8 px-4 py-3">
+          <div className="min-w-0">
+            <p className="flex items-center gap-1.5 text-xs font-semibold text-violet-200">
+              <FlaskConical className="h-3.5 w-3.5 text-violet-300" />
+              <span>Mode Bac à sable (Simulateur Domotique hors-ligne)</span>
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              Charge un parc virtuel interactif (Govee, Yeelight, Meross avec
+              puissance simulée, SwitchBot) sans lancer Docker ni toucher vos
+              vrais appareils.
+            </p>
+          </div>
+          {mockMode ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => void disableMockMode(haCredentialsStatus.hasToken)}
+            >
+              Quitter le bac à sable
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={enableMockMode}
+              leftIcon={<FlaskConical className="h-3.5 w-3.5 text-violet-300" />}
+            >
+              Activer le bac à sable
+            </Button>
+          )}
+        </div>
       </form>
     </Card>
   );

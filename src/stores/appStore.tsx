@@ -76,6 +76,10 @@ import {
   type AutomationExecutionLog,
 } from "../utils/automationEngine";
 import { getEntityDomain, isEntityActive } from "../utils/haEntities";
+import {
+  applyMockHaService,
+  createMockHomeAssistantDataset,
+} from "../utils/mockHomeAssistant";
 import { isTauriRuntime } from "../utils/runtime";
 import { entityStore } from "./entityStore";
 import { UiProvider, useUiActions } from "./uiStore";
@@ -112,6 +116,9 @@ interface AppContextValue {
   haStatus: HaConnectionStatus;
   haVersion: string | null;
   haError: string | null;
+  mockMode: boolean;
+  enableMockMode: () => void;
+  disableMockMode: (reconnect?: boolean) => Promise<void>;
   haCredentialsStatus: HaCredentialsStatus;
   areas: Record<string, HaArea>;
   entityAreaMap: Record<string, string>;
@@ -180,6 +187,8 @@ function AppProviderInner({ children }: { children: ReactNode }) {
   const [haStatus, setHaStatus] = useState<HaConnectionStatus>("disconnected");
   const [haVersion, setHaVersion] = useState<string | null>(null);
   const [haError, setHaError] = useState<string | null>(null);
+  const [mockMode, setMockMode] = useState(false);
+  const mockModeRef = useRef(false);
   const [haCredentialsStatus, setHaCredentialsStatus] =
     useState<HaCredentialsStatus>(DEFAULT_HA_CREDS_STATUS);
   const [areas, setAreas] = useState<Record<string, HaArea>>({});
@@ -397,10 +406,34 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     setHaError(null);
   }, []);
 
+  const enableMockMode = useCallback(() => {
+    if (wsClientRef.current) {
+      wsClientRef.current.disconnect();
+      wsClientRef.current = null;
+    }
+    const dataset = createMockHomeAssistantDataset();
+    mockModeRef.current = true;
+    setMockMode(true);
+    setHaStatus("connected");
+    setHaVersion(dataset.version);
+    setHaError(null);
+    entityStore.setAll(dataset.entities);
+    setAreas(dataset.areas);
+    setEntityAreaMap(dataset.entityAreaMap);
+    pushToast({
+      severity: "info",
+      title: "Mode Bac à sable activé",
+      description:
+        "Parc virtuel Govee, Yeelight, Meross et SwitchBot chargé — aucune commande réelle ne sera envoyée.",
+    });
+  }, [pushToast]);
+
   const connectHa = useCallback(async () => {
     if (!isTauriRuntime()) {
       return;
     }
+    mockModeRef.current = false;
+    setMockMode(false);
     if (wsClientRef.current) {
       wsClientRef.current.disconnect();
       wsClientRef.current = null;
@@ -481,12 +514,46 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     setEntityAreaMap({});
   }, [disconnectHa]);
 
+  const disableMockMode = useCallback(
+    async (reconnect = false) => {
+      mockModeRef.current = false;
+      setMockMode(false);
+      setHaVersion(null);
+      setHaError(null);
+      setHaStatus("disconnected");
+      entityStore.clear();
+      setAreas({});
+      setEntityAreaMap({});
+      pushToast({
+        severity: "info",
+        title: "Mode Bac à sable désactivé",
+        description: reconnect
+          ? "Reconnexion au serveur Home Assistant réel..."
+          : "Le parc virtuel a été fermé.",
+      });
+      if (reconnect) {
+        await connectHa();
+      }
+    },
+    [connectHa, pushToast],
+  );
+
   const callService = useCallback(
     async (
       domain: string,
       service: string,
       serviceData?: Record<string, unknown>,
     ): Promise<unknown> => {
+      if (mockModeRef.current) {
+        const nextEntities = applyMockHaService(
+          entityStore.getSnapshot(),
+          domain,
+          service,
+          serviceData,
+        );
+        entityStore.setAll(nextEntities);
+        return { mocked: true };
+      }
       try {
         return await callHaService(domain, service, serviceData);
       } catch (err: unknown) {
@@ -2283,6 +2350,9 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       haStatus,
       haVersion,
       haError,
+      mockMode,
+      enableMockMode,
+      disableMockMode,
       haCredentialsStatus,
       areas,
       entityAreaMap,
@@ -2338,6 +2408,9 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       haStatus,
       haVersion,
       haError,
+      mockMode,
+      enableMockMode,
+      disableMockMode,
       haCredentialsStatus,
       areas,
       entityAreaMap,

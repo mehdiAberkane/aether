@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ArrowDownToLine, X } from "lucide-react";
+import { ArrowDownToLine, FlaskConical, X } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
 import { useUiStore } from "../../stores/uiStore";
 import { resolveAppearance } from "../../utils/appearance";
@@ -15,6 +15,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     dismissUpdateBanner,
     portableConfig,
     wallpaperDataUrl,
+    mockMode,
+    disableMockMode,
   } = useAppStore();
 
   const appearance = resolveAppearance(portableConfig.appearance);
@@ -48,6 +50,26 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Sidebar />
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <TopBar />
+
+          {mockMode && (
+            <div className="flex items-center justify-between gap-3 border-b border-violet-500/35 bg-violet-500/15 px-6 py-2 text-xs text-violet-100 backdrop-blur-sm">
+              <div className="flex min-w-0 items-center gap-2">
+                <FlaskConical className="h-4 w-4 shrink-0 text-violet-300" />
+                <span className="truncate">
+                  <strong>Mode Bac à sable actif</strong> — Parc virtuel Govee,
+                  Yeelight, Meross &amp; SwitchBot (aucune commande envoyée à un
+                  vrai Home Assistant).
+                </span>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void disableMockMode(false)}
+              >
+                Quitter le bac à sable
+              </Button>
+            </div>
+          )}
 
           {showUpdateBanner && updateState.availableUpdate && (
             <div className="flex items-center justify-between gap-3 border-b border-sky-500/30 bg-sky-500/12 px-6 py-2 text-xs text-sky-100 backdrop-blur-sm">
