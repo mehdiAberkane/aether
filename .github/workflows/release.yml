@@ -1,4 +1,4 @@
-# Compile et signe les installeurs Windows (.exe NSIS et .msi) lors de la poussée d'un tag vX.Y.Z,
+# Compile et signe l'installeur Windows (.exe NSIS) lors de la poussée d'un tag vX.Y.Z,
 # génère latest.json (manifeste updater Tauri signé) + SHA256SUMS.txt et publie la GitHub Release.
 #
 # Sécurité de la clé de signature :
@@ -69,12 +69,12 @@ jobs:
           npm run build
           npx tauri build --no-bundle --config src-tauri/tauri.sign.conf.json
 
-      - name: Empaqueter et signer les installeurs Windows (NSIS + MSI)
+      - name: Empaqueter et signer l'installeur Windows (NSIS)
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npx tauri build --bundles nsis,msi --config src-tauri/tauri.sign.conf.json
+        run: npx tauri build --bundles nsis --config src-tauri/tauri.sign.conf.json
 
       - name: Préparer les artefacts, latest.json et SHA256SUMS.txt
         shell: bash
@@ -87,12 +87,10 @@ jobs:
           mkdir -p "$OUT_DIR"
           cp src-tauri/target/release/bundle/nsis/*.exe "$OUT_DIR/"
           cp src-tauri/target/release/bundle/nsis/*.exe.sig "$OUT_DIR/"
-          cp src-tauri/target/release/bundle/msi/*.msi "$OUT_DIR/"
-          cp src-tauri/target/release/bundle/msi/*.msi.sig "$OUT_DIR/"
           node scripts/build-updater-manifest.mjs "$TAG_NAME" "$REPO" "$OUT_DIR"
           (
             cd "$OUT_DIR"
-            sha256sum *.exe *.msi > SHA256SUMS.txt
+            sha256sum *.exe > SHA256SUMS.txt
             cat SHA256SUMS.txt
           )
 
@@ -107,8 +105,6 @@ jobs:
           gh release create "$TAG_NAME" \
             "$OUT_DIR"/*.exe \
             "$OUT_DIR"/*.exe.sig \
-            "$OUT_DIR"/*.msi \
-            "$OUT_DIR"/*.msi.sig \
             "$OUT_DIR/latest.json" \
             "$OUT_DIR/SHA256SUMS.txt" \
             --title "Aether $TAG_NAME" \
