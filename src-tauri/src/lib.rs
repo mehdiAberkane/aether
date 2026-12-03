@@ -1,3 +1,4 @@
+mod ambilight;
 mod appearance;
 mod config;
 mod ha;
@@ -23,6 +24,7 @@ pub fn run() {
         .plugin(shortcuts::build_plugin())
         .setup(|app| {
             app.manage(palette::PaletteSnapshotState::default());
+            app.manage(ambilight::AmbilightState::default());
             window_state::setup_window_state(app)?;
             tray::setup_tray(app)?;
             shortcuts::setup_shortcuts(app)?;
@@ -64,6 +66,9 @@ pub fn run() {
             palette::get_palette_snapshot,
             palette::execute_palette_action,
             palette::open_main_window_from_palette,
+            ambilight::get_ambilight_status,
+            ambilight::start_ambilight,
+            ambilight::stop_ambilight,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -73,6 +78,7 @@ pub fn run() {
             window_state::persist_window_state(app_handle);
             shortcuts::unregister_all_shortcuts(app_handle);
             pc_context::stop_pc_context(app_handle);
+            ambilight::stop_ambilight_internal(app_handle);
         }
     });
 }

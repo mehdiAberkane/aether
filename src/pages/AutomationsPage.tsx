@@ -11,6 +11,7 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
+import { AmbilightCard } from "../components/automations/AmbilightCard";
 import { AutomationEditorModal } from "../components/automations/AutomationEditorModal";
 import { CircadianCard } from "../components/automations/CircadianCard";
 import { DryRunSimulatorCard } from "../components/automations/DryRunSimulatorCard";
@@ -361,6 +362,8 @@ export function AutomationsPage() {
         </Card>
 
         <CircadianCard />
+
+        <AmbilightCard />
 
         <DryRunSimulatorCard />
       </div>
