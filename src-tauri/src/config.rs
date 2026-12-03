@@ -4,6 +4,8 @@ use std::fs;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 use url::{Host, Url};
@@ -1007,6 +1009,31 @@ pub fn serialize_portable_config(config: &AetherPortableConfig) -> Result<Vec<u8
     Ok(json.into_bytes())
 }
 
+static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
+static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+struct TempFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -1016,22 +1043,20 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("config");
-    let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let seq = ATOMIC_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
+    let mut guard = TempFileGuard::new(tmp_path.clone());
 
     let mut file = fs::File::create(&tmp_path)
         .map_err(|e| format!("Impossible de créer le fichier temporaire : {e}"))?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
-        .map_err(|e| {
-            let _ = fs::remove_file(&tmp_path);
-            format!("Erreur lors de l'écriture du fichier : {e}")
-        })?;
+        .map_err(|e| format!("Erreur lors de l'écriture du fichier : {e}"))?;
     drop(file);
 
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("Impossible de remplacer le fichier cible : {err}"));
-    }
+    fs::rename(&tmp_path, path)
+        .map_err(|err| format!("Impossible de remplacer le fichier cible : {err}"))?;
+    guard.disarm();
 
     Ok(())
 }
@@ -1045,16 +1070,28 @@ pub fn load_config_from_path(path: &Path) -> Result<AetherPortableConfig, String
     parse_and_validate_config_bytes(&bytes)
 }
 
-pub fn save_config_to_path(path: &Path, config: &AetherPortableConfig) -> Result<(), String> {
+fn save_config_to_path_unlocked(path: &Path, config: &AetherPortableConfig) -> Result<(), String> {
     let bytes = serialize_portable_config(config)?;
     atomic_write(path, &bytes)
+}
+
+pub fn save_config_to_path(path: &Path, config: &AetherPortableConfig) -> Result<(), String> {
+    let _lock = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    save_config_to_path_unlocked(path, config)
 }
 
 pub fn export_config_to_path(
     source_path: &Path,
     export_path: &Path,
 ) -> Result<ConfigSummary, String> {
-    let config = load_config_from_path(source_path)?;
+    let config = {
+        let _lock = CONFIG_WRITE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        load_config_from_path(source_path)?
+    };
     let bytes = serialize_portable_config(&config)?;
     atomic_write(export_path, &bytes)?;
     Ok(ConfigSummary::from(&config))
@@ -1090,9 +1127,12 @@ fn app_config_file_path(app: &AppHandle) -> Result<PathBuf, String> {
 
 pub(crate) fn sync_home_assistant_url(app: &AppHandle, url: &str) -> Result<(), String> {
     let path = app_config_file_path(app)?;
+    let _lock = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut cfg = load_config_from_path(&path).unwrap_or_default();
     cfg.home_assistant_url = Some(url.to_string());
-    save_config_to_path(&path, &cfg)
+    save_config_to_path_unlocked(&path, &cfg)
 }
 
 pub(crate) fn load_current_config(app: &AppHandle) -> AetherPortableConfig {
@@ -1104,9 +1144,12 @@ pub(crate) fn load_current_config(app: &AppHandle) -> AetherPortableConfig {
 
 pub(crate) fn set_minimize_to_tray_in_config(app: &AppHandle, enabled: bool) -> Result<(), String> {
     let path = app_config_file_path(app)?;
+    let _lock = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut cfg = load_config_from_path(&path).unwrap_or_default();
     cfg.system.minimize_to_tray = enabled;
-    save_config_to_path(&path, &cfg)
+    save_config_to_path_unlocked(&path, &cfg)
 }
 
 #[tauri::command]
@@ -1157,7 +1200,12 @@ pub async fn export_config_dialog(app: AppHandle) -> Result<ExportResult, String
     let dest = file_path
         .into_path()
         .map_err(|e| format!("Chemin de destination invalide : {e}"))?;
-    let summary = export_config_to_path(&source_path, &dest)?;
+    let dest_for_io = dest.clone();
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        export_config_to_path(&source_path, &dest_for_io)
+    })
+    .await
+    .map_err(|e| format!("Erreur interne lors de l'export : {e}"))??;
 
     Ok(ExportResult {
         cancelled: false,
@@ -1194,7 +1242,12 @@ pub async fn import_config_dialog(app: AppHandle) -> Result<ImportResult, String
     let src = file_path
         .into_path()
         .map_err(|e| format!("Chemin de fichier invalide : {e}"))?;
-    let config = import_config_from_path(&src, &target_path)?;
+    let src_for_io = src.clone();
+    let config = tauri::async_runtime::spawn_blocking(move || {
+        import_config_from_path(&src_for_io, &target_path)
+    })
+    .await
+    .map_err(|e| format!("Erreur interne lors de l'import : {e}"))??;
     crate::tray::sync_minimize_to_tray_state(&app, config.system.minimize_to_tray);
     let _ = crate::tray::rebuild_tray_menu(&app);
     let _ = crate::shortcuts::sync_shortcuts(&app, &config.shortcuts);
@@ -1507,5 +1560,67 @@ mod tests {
         let mut cfg_dup = sample_config();
         cfg_dup.hidden_entities.push("sun.sun".to_string());
         assert!(validate_portable_config(&cfg_dup).is_err());
+    }
+
+    #[test]
+    fn atomic_write_concurrent_saves_never_collide_or_leave_tmp_files() {
+        let dir = unique_temp_dir("concurrent");
+        let file = dir.join("portable-config.json");
+
+        let mut handles = Vec::new();
+        for worker in 0..8usize {
+            let path = file.clone();
+            handles.push(std::thread::spawn(move || {
+                for iter in 0..10usize {
+                    let mut cfg = sample_config();
+                    cfg.favorites = vec![format!("light.worker_{worker}_{iter}")];
+                    save_config_to_path(&path, &cfg).expect("concurrent save should succeed");
+                }
+            }));
+        }
+
+        for handle in handles {
+            handle.join().expect("worker thread panicked");
+        }
+
+        let loaded = load_config_from_path(&file).expect("final config must be valid JSON");
+        assert_eq!(loaded.favorites.len(), 1);
+
+        let leftover_tmps: Vec<_> = fs::read_dir(&dir)
+            .expect("read temp dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "aucun fichier .tmp orphelin ne doit subsister : {leftover_tmps:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_cleans_up_tmp_file_when_rename_fails() {
+        let dir = unique_temp_dir("rename_fail");
+        let target_is_dir = dir.join("already-a-directory");
+        fs::create_dir_all(&target_is_dir).expect("create blocking directory");
+
+        let res = atomic_write(&target_is_dir, b"{}");
+        assert!(
+            res.is_err(),
+            "atomic_write doit échouer si la cible est un dossier"
+        );
+
+        let leftover_tmps: Vec<_> = fs::read_dir(&dir)
+            .expect("read temp dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "le fichier .tmp doit être nettoyé en cas d'échec de rename : {leftover_tmps:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
