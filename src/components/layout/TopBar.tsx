@@ -44,6 +44,10 @@ export function TopBar() {
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        // Ne pas intercepter Ctrl+K lorsqu'une boîte de dialogue modale est ouverte.
+        if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
+          return;
+        }
         event.preventDefault();
         searchInputRef.current?.focus();
       }
