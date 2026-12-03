@@ -21,6 +21,7 @@ docker/govee2mqtt/
 node_modules/
 dist/
 dist-ssr/
+coverage/
 *.local
 
 # Rust / Tauri

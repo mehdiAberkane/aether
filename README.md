@@ -36,8 +36,10 @@ npm run tauri dev
 ## Vérifications locales & CI GitHub
 
 ```powershell
+npm run release:check
 npm run build
 npm run lint
+npm run test:coverage
 npm audit --audit-level=high
 cd src-tauri
 cargo fmt --check
@@ -48,7 +50,7 @@ cargo audit
 
 ### Sécurité & CI GitHub (`main` + auto-merge)
 
-- **[`.github/workflows/ci.yml`](.github/workflows/ci.yml)** : `checks` (build TS/Vite, ESLint, `npm audit`, `cargo fmt/clippy/test/audit`), `gitleaks` (anti-secrets), `workflows` (Zizmor) et `dependency-review`.
+- **[`.github/workflows/ci.yml`](.github/workflows/ci.yml)** : `checks` (build TS/Vite, ESLint, Vitest + couverture avec seuils, `npm audit`, `cargo fmt/clippy/test/audit`), `gitleaks` (anti-secrets), `workflows` (Zizmor) et `dependency-review`.
 - **[`.github/workflows/codeql.yml`](.github/workflows/codeql.yml)** : analyse SAST CodeQL (`javascript-typescript`, `rust`, `actions`).
 - **[`.github/dependabot.yml`](.github/dependabot.yml)** : mises à jour hebdomadaires groupées avec cooldown de 7 jours (`github-actions`, `npm`, `cargo`, `docker-compose`).
 - **GitHub Security** : *Secret Scanning*, *Push Protection*, *Vulnerability Alerts* et *Dependabot Security Updates* activés.
