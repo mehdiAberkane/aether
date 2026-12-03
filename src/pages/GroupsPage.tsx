@@ -7,10 +7,12 @@ import { Card } from "../components/ui/Card";
 import { Modal } from "../components/ui/Modal";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import { useAppStore } from "../stores/appStore";
+import { useUiStore } from "../stores/uiStore";
 import type { DeviceGroup } from "../types/config";
 
 export function GroupsPage() {
-  const { portableConfig, searchQuery, saveGroup, deleteGroup } = useAppStore();
+  const { searchQuery } = useUiStore();
+  const { portableConfig, saveGroup, deleteGroup } = useAppStore();
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<DeviceGroup | null>(null);
   const [deletingGroup, setDeletingGroup] = useState<DeviceGroup | null>(null);

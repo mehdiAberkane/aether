@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Lightbulb, Plug, Search } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
+import { useEntitiesMap } from "../../stores/entityStore";
 import type { DeviceGroup } from "../../types/config";
 import {
   getEntityCategory,
@@ -31,7 +32,8 @@ export function GroupEditorModal({
   onClose,
   onSave,
 }: GroupEditorModalProps) {
-  const { entities, areas, entityAreaMap } = useAppStore();
+  const { areas, entityAreaMap } = useAppStore();
+  const entities = useEntitiesMap();
 
   const [name, setName] = useState("");
   const [icon, setIcon] = useState("layers");

@@ -17,6 +17,8 @@ import {
 } from "lucide-react";
 import { DEFAULT_PC_CONTEXT_CONFIG } from "../../services/pcContextService";
 import { useAppStore } from "../../stores/appStore";
+import { useEntitiesMap } from "../../stores/entityStore";
+import { useUiStore } from "../../stores/uiStore";
 import type { PcContextRule, PcContextTrigger } from "../../types/config";
 import { getEntityName } from "../../utils/haEntities";
 import { Button } from "../ui/Button";
@@ -46,10 +48,10 @@ function formatIdleDuration(seconds: number): string {
 }
 
 export function PcContextCard() {
+  const { searchQuery } = useUiStore();
+  const entities = useEntitiesMap();
   const {
     portableConfig,
-    entities,
-    searchQuery,
     pcContext,
     pcContextActivity,
     updatePcContextSettings,

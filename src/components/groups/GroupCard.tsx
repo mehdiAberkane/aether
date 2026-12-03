@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Palette, Pencil, Power, Sun, Trash2 } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
+import { useEntitiesSubset } from "../../stores/entityStore";
 import type { DeviceGroup } from "../../types/config";
 import {
   COLOR_PRESETS,
@@ -29,16 +30,8 @@ export function GroupCard({
   onEdit,
   onDelete,
 }: GroupCardProps) {
-  const { entities, toggleGroup, setGroupLightState } = useAppStore();
-
-  const memberEntities = useMemo(
-    () =>
-      group.entityIds.map((id) => ({
-        id,
-        entity: entities[id] ?? null,
-      })),
-    [group.entityIds, entities],
-  );
+  const { toggleGroup, setGroupLightState } = useAppStore();
+  const memberEntities = useEntitiesSubset(group.entityIds);
 
   const lightMembers = useMemo(
     () =>

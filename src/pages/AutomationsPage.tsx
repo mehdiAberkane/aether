@@ -23,6 +23,7 @@ import { Modal } from "../components/ui/Modal";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import { Switch } from "../components/ui/Switch";
 import { useAppStore } from "../stores/appStore";
+import { useUiStore } from "../stores/uiStore";
 import type { AutomationRule, Scene } from "../types/config";
 
 function describeTrigger(rule: AutomationRule): string {
@@ -52,9 +53,9 @@ function getTriggerIcon(kind: AutomationRule["trigger"]["kind"]) {
 }
 
 export function AutomationsPage() {
+  const { searchQuery } = useUiStore();
   const {
     portableConfig,
-    searchQuery,
     saveScene,
     deleteScene,
     runScene,

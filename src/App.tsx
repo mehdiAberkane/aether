@@ -1,14 +1,16 @@
 import { AppShell } from "./components/layout/AppShell";
+import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { AutomationsPage } from "./pages/AutomationsPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { GroupsPage } from "./pages/GroupsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ShortcutsPage } from "./pages/ShortcutsPage";
-import { AppProvider, useAppStore } from "./stores/appStore";
+import { AppProvider } from "./stores/appStore";
+import { useUiStore } from "./stores/uiStore";
 import "./App.css";
 
 function PageRouter() {
-  const { activePage } = useAppStore();
+  const { activePage } = useUiStore();
 
   switch (activePage) {
     case "dashboard":
@@ -26,11 +28,13 @@ function PageRouter() {
 
 function App() {
   return (
-    <AppProvider>
-      <AppShell>
-        <PageRouter />
-      </AppShell>
-    </AppProvider>
+    <ErrorBoundary>
+      <AppProvider>
+        <AppShell>
+          <PageRouter />
+        </AppShell>
+      </AppProvider>
+    </ErrorBoundary>
   );
 }
 

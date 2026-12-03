@@ -2,7 +2,9 @@ import { useState } from "react";
 import { Download, ShieldCheck, Upload } from "lucide-react";
 import { exportConfigDialog, importConfigDialog } from "../services/configService";
 import { useAppStore } from "../stores/appStore";
+import { useUiActions } from "../stores/uiStore";
 import type { AetherPortableConfig } from "../types/config";
+import { isTauriRuntime } from "../utils/runtime";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
 import { StatusBadge } from "./ui/StatusBadge";
@@ -14,13 +16,15 @@ interface ConfigBackupSectionProps {
 export function ConfigBackupSection({
   onConfigImported,
 }: ConfigBackupSectionProps) {
-  const { portableConfig, setPortableConfig, pushToast } = useAppStore();
+  const { pushToast } = useUiActions();
+  const { portableConfig, setPortableConfig } = useAppStore();
   const [busy, setBusy] = useState<"export" | "import" | null>(null);
+  const inBrowserFallback = !isTauriRuntime();
 
   async function handleExport() {
     setBusy("export");
     try {
-      const result = await exportConfigDialog();
+      const result = await exportConfigDialog(portableConfig);
       if (result.cancelled) {
         pushToast({ severity: "info", title: "Export annulé" });
         return;
@@ -86,9 +90,14 @@ export function ConfigBackupSection({
       title="Sauvegarde portable (Export / Import)"
       subtitle="Sauvegardez ou restaurez vos groupes, scènes, logiques, favoris et raccourcis au format JSON."
       action={
-        <StatusBadge tone="info">
-          Schéma v{portableConfig.schemaVersion}
-        </StatusBadge>
+        <div className="flex items-center gap-2">
+          {inBrowserFallback && (
+            <StatusBadge tone="warning">Mode navigateur</StatusBadge>
+          )}
+          <StatusBadge tone="info">
+            Schéma v{portableConfig.schemaVersion}
+          </StatusBadge>
+        </div>
       }
     >
       <div className="flex flex-col gap-5">

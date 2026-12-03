@@ -23,6 +23,8 @@ import { Card } from "../components/ui/Card";
 import { Modal } from "../components/ui/Modal";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import { useAppStore } from "../stores/appStore";
+import { useEntitiesMap } from "../stores/entityStore";
+import { useUiStore } from "../stores/uiStore";
 import type { HaEntity } from "../types/ha";
 import {
   ENTITY_CATEGORIES,
@@ -35,17 +37,16 @@ import {
 } from "../utils/haEntities";
 
 export function DashboardPage() {
+  const { setActivePage, searchQuery } = useUiStore();
+  const entities = useEntitiesMap();
   const {
-    setActivePage,
     portableConfig,
     runScene,
     unhideAllEntities,
     haStatus,
     haVersion,
-    entities,
     areas,
     entityAreaMap,
-    searchQuery,
   } = useAppStore();
 
   const [guideOpen, setGuideOpen] = useState(false);
