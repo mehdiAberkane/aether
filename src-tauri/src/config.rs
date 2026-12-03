@@ -24,6 +24,7 @@ pub const MAX_AUTOMATION_ACTIONS: usize = 32;
 pub const MAX_SHORTCUTS: usize = 64;
 pub const MAX_PC_CONTEXT_RULES: usize = 64;
 pub const MAX_CIRCADIAN_ENTITIES: usize = 64;
+pub const MAX_VITAL_ENTITIES: usize = 64;
 pub const MAX_DELAY_SECONDS: u32 = 3600;
 const CONFIG_FILE_NAME: &str = "portable-config.json";
 const DEFAULT_EXPORT_FILE_NAME: &str = "aether-config.json";
@@ -75,6 +76,8 @@ pub struct AetherPortableConfig {
     pub appearance: AppearancePreferences,
     #[serde(default)]
     pub circadian: CircadianConfig,
+    #[serde(default)]
+    pub energy: EnergyConfig,
 }
 
 impl Default for AetherPortableConfig {
@@ -92,6 +95,7 @@ impl Default for AetherPortableConfig {
             pc_context: PcContextConfig::default(),
             appearance: AppearancePreferences::default(),
             circadian: CircadianConfig::default(),
+            energy: EnergyConfig::default(),
         }
     }
 }
@@ -349,6 +353,83 @@ impl Default for CircadianConfig {
             min_brightness_percent: default_min_brightness_percent(),
             max_brightness_percent: default_max_brightness_percent(),
             manual_override_minutes: default_manual_override_minutes(),
+        }
+    }
+}
+
+fn default_tariff_mode() -> String {
+    "base".to_string()
+}
+
+fn default_base_rate_milli_eur() -> u32 {
+    251
+}
+
+fn default_peak_rate_milli_eur() -> u32 {
+    270
+}
+
+fn default_off_peak_rate_milli_eur() -> u32 {
+    207
+}
+
+fn default_off_peak_start() -> String {
+    "22:00".to_string()
+}
+
+fn default_off_peak_end() -> String {
+    "06:00".to_string()
+}
+
+fn default_forgotten_power_threshold_watts() -> u32 {
+    50
+}
+
+fn default_forgotten_locked_minutes() -> u16 {
+    30
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnergyConfig {
+    #[serde(default = "default_tariff_mode")]
+    pub tariff_mode: String,
+    #[serde(default = "default_base_rate_milli_eur")]
+    pub base_rate_milli_eur: u32,
+    #[serde(default = "default_peak_rate_milli_eur")]
+    pub peak_rate_milli_eur: u32,
+    #[serde(default = "default_off_peak_rate_milli_eur")]
+    pub off_peak_rate_milli_eur: u32,
+    #[serde(default = "default_off_peak_start")]
+    pub off_peak_start: String,
+    #[serde(default = "default_off_peak_end")]
+    pub off_peak_end: String,
+    #[serde(default)]
+    pub vital_entity_ids: Vec<String>,
+    #[serde(default = "default_true")]
+    pub forgotten_device_alert_enabled: bool,
+    #[serde(default = "default_forgotten_power_threshold_watts")]
+    pub forgotten_power_threshold_watts: u32,
+    #[serde(default = "default_forgotten_locked_minutes")]
+    pub forgotten_locked_minutes: u16,
+    #[serde(default)]
+    pub forgotten_auto_cutoff: bool,
+}
+
+impl Default for EnergyConfig {
+    fn default() -> Self {
+        Self {
+            tariff_mode: default_tariff_mode(),
+            base_rate_milli_eur: default_base_rate_milli_eur(),
+            peak_rate_milli_eur: default_peak_rate_milli_eur(),
+            off_peak_rate_milli_eur: default_off_peak_rate_milli_eur(),
+            off_peak_start: default_off_peak_start(),
+            off_peak_end: default_off_peak_end(),
+            vital_entity_ids: Vec::new(),
+            forgotten_device_alert_enabled: true,
+            forgotten_power_threshold_watts: default_forgotten_power_threshold_watts(),
+            forgotten_locked_minutes: default_forgotten_locked_minutes(),
+            forgotten_auto_cutoff: false,
         }
     }
 }
@@ -1085,6 +1166,53 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
         ));
     }
 
+    let energy = &config.energy;
+    if energy.tariff_mode != "base" && energy.tariff_mode != "hp_hc" {
+        return Err(format!(
+            "Mode tarifaire énergie inconnu : '{}' (attendu : 'base' ou 'hp_hc').",
+            energy.tariff_mode
+        ));
+    }
+    if energy.base_rate_milli_eur > 5000
+        || energy.peak_rate_milli_eur > 5000
+        || energy.off_peak_rate_milli_eur > 5000
+    {
+        return Err("Tarif kWh énergie hors limites (maximum : 5,000 €/kWh).".to_string());
+    }
+    if !is_valid_hh_mm(&energy.off_peak_start) || !is_valid_hh_mm(&energy.off_peak_end) {
+        return Err(format!(
+            "Plage Heures Creuses invalide ('{}' - '{}', format HH:MM requis).",
+            energy.off_peak_start, energy.off_peak_end
+        ));
+    }
+    if energy.vital_entity_ids.len() > MAX_VITAL_ENTITIES {
+        return Err(format!(
+            "Trop de prises vitales ({}, maximum autorisé : {MAX_VITAL_ENTITIES}).",
+            energy.vital_entity_ids.len()
+        ));
+    }
+    let mut seen_vitals = HashSet::new();
+    for entity_id in &energy.vital_entity_ids {
+        if !is_valid_entity_id(entity_id) {
+            return Err(format!("Prise vitale invalide : '{entity_id}'."));
+        }
+        if !seen_vitals.insert(entity_id.as_str()) {
+            return Err(format!("Prise vitale en doublon : '{entity_id}'."));
+        }
+    }
+    if !(5..=5000).contains(&energy.forgotten_power_threshold_watts) {
+        return Err(format!(
+            "Seuil de puissance oubliée hors limites : {} W (attendu : 5 à 5000).",
+            energy.forgotten_power_threshold_watts
+        ));
+    }
+    if !(1..=480).contains(&energy.forgotten_locked_minutes) {
+        return Err(format!(
+            "Délai de veille verrouillée hors limites : {} min (attendu : 1 à 480).",
+            energy.forgotten_locked_minutes
+        ));
+    }
+
     Ok(())
 }
 
@@ -1458,6 +1586,7 @@ mod tests {
             },
             appearance: AppearancePreferences::default(),
             circadian: CircadianConfig::default(),
+            energy: EnergyConfig::default(),
         }
     }
 
@@ -1743,5 +1872,23 @@ mod tests {
             "light.bureau_govee".to_string(),
         ];
         assert!(validate_portable_config(&cfg_dup).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_invalid_energy_config() {
+        let mut cfg_mode = sample_config();
+        cfg_mode.energy.tariff_mode = "tempo_inconnu".to_string();
+        assert!(validate_portable_config(&cfg_mode).is_err());
+
+        let mut cfg_time = sample_config();
+        cfg_time.energy.off_peak_start = "25:00".to_string();
+        assert!(validate_portable_config(&cfg_time).is_err());
+
+        let mut cfg_vital = sample_config();
+        cfg_vital.energy.vital_entity_ids = vec![
+            "switch.prise_meross".to_string(),
+            "switch.prise_meross".to_string(),
+        ];
+        assert!(validate_portable_config(&cfg_vital).is_err());
     }
 }

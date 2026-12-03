@@ -145,6 +145,16 @@ export function createMockHomeAssistantDataset(
       },
       ts,
     ),
+    "sensor.meross_energie_bureau": makeMockEntity(
+      "sensor.meross_energie_bureau",
+      "2.84",
+      {
+        friendly_name: "Meross Énergie Bureau (jour)",
+        device_class: "energy",
+        unit_of_measurement: "kWh",
+      },
+      ts,
+    ),
     "sensor.switchbot_temperature_bureau": makeMockEntity(
       "sensor.switchbot_temperature_bureau",
       "21.6",

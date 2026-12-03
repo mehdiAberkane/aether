@@ -16,6 +16,7 @@ import {
   Zap,
 } from "lucide-react";
 import { getSceneIconComponent } from "../components/automations/SceneEditorModal";
+import { EnergyCockpitCard } from "../components/dashboard/EnergyCockpitCard";
 import { DeviceCard } from "../components/devices/DeviceCard";
 import { LightControlModal } from "../components/devices/LightControlModal";
 import { GroupCard } from "../components/groups/GroupCard";
@@ -68,6 +69,10 @@ export function DashboardPage() {
   const hiddenSet = useMemo(
     () => new Set(portableConfig.hiddenEntities ?? []),
     [portableConfig.hiddenEntities],
+  );
+  const vitalSet = useMemo(
+    () => new Set(portableConfig.energy?.vitalEntityIds ?? []),
+    [portableConfig.energy?.vitalEntityIds],
   );
   const areaList = useMemo(
     () => Object.values(areas).sort((a, b) => a.name.localeCompare(b.name)),
@@ -260,6 +265,7 @@ export function DashboardPage() {
               areaName={areaName}
               isFavorite={favoriteSet.has(entity.entity_id)}
               isHidden={hiddenSet.has(entity.entity_id)}
+              isVital={vitalSet.has(entity.entity_id)}
               onOpenLightControl={(e) => setActiveLightId(e.entity_id)}
             />
           );
@@ -343,6 +349,8 @@ export function DashboardPage() {
         </Card>
       ) : (
         <>
+          <EnergyCockpitCard />
+
           {portableConfig.groups.length > 0 && (
             <section className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
