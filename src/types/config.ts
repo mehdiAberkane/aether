@@ -110,6 +110,7 @@ export interface AetherPortableConfig {
   homeAssistantUrl?: string | null;
   system?: SystemPreferences;
   favorites: string[];
+  hiddenEntities?: string[];
   groups: DeviceGroup[];
   scenes: Scene[];
   automations: AutomationRule[];

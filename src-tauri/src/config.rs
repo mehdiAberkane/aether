@@ -11,6 +11,7 @@ use url::{Host, Url};
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_IMPORT_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_FAVORITES: usize = 200;
+pub const MAX_HIDDEN_ENTITIES: usize = 500;
 pub const MAX_GROUPS: usize = 64;
 pub const MAX_GROUP_ENTITIES: usize = 64;
 pub const MAX_SCENES: usize = 64;
@@ -56,6 +57,8 @@ pub struct AetherPortableConfig {
     #[serde(default)]
     pub favorites: Vec<String>,
     #[serde(default)]
+    pub hidden_entities: Vec<String>,
+    #[serde(default)]
     pub groups: Vec<DeviceGroup>,
     #[serde(default)]
     pub scenes: Vec<Scene>,
@@ -76,6 +79,7 @@ impl Default for AetherPortableConfig {
             home_assistant_url: None,
             system: SystemPreferences::default(),
             favorites: Vec::new(),
+            hidden_entities: Vec::new(),
             groups: Vec::new(),
             scenes: Vec::new(),
             automations: Vec::new(),
@@ -482,6 +486,24 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
         }
         if !seen_favorites.insert(fav.as_str()) {
             return Err(format!("Favori en doublon détecté : '{fav}'."));
+        }
+    }
+
+    if config.hidden_entities.len() > MAX_HIDDEN_ENTITIES {
+        return Err(format!(
+            "Trop d'entités masquées ({}, maximum autorisé : {MAX_HIDDEN_ENTITIES}).",
+            config.hidden_entities.len()
+        ));
+    }
+    let mut seen_hidden = HashSet::new();
+    for hidden in &config.hidden_entities {
+        if !is_valid_entity_id(hidden) {
+            return Err(format!(
+                "Identifiant d'entité masquée invalide : '{hidden}'."
+            ));
+        }
+        if !seen_hidden.insert(hidden.as_str()) {
+            return Err(format!("Entité masquée en doublon détectée : '{hidden}'."));
         }
     }
 
@@ -1211,6 +1233,7 @@ mod tests {
                 "light.bureau_govee".to_string(),
                 "switch.prise_meross".to_string(),
             ],
+            hidden_entities: vec!["sun.sun".to_string()],
             groups: vec![DeviceGroup {
                 id: "grp-bureau".to_string(),
                 name: "Bureau".to_string(),
@@ -1473,5 +1496,16 @@ mod tests {
         let mut cfg_dark = sample_config();
         cfg_dark.appearance.wallpaper_darkness = 120;
         assert!(validate_portable_config(&cfg_dark).is_err());
+    }
+
+    #[test]
+    fn validate_rejects_invalid_and_duplicate_hidden_entities() {
+        let mut cfg_bad = sample_config();
+        cfg_bad.hidden_entities.push("NOT VALID".to_string());
+        assert!(validate_portable_config(&cfg_bad).is_err());
+
+        let mut cfg_dup = sample_config();
+        cfg_dup.hidden_entities.push("sun.sun".to_string());
+        assert!(validate_portable_config(&cfg_dup).is_err());
     }
 }

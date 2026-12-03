@@ -86,6 +86,7 @@ const DEFAULT_PORTABLE_CONFIG: AetherPortableConfig = {
   schemaVersion: 1,
   homeAssistantUrl: "http://localhost:8123",
   favorites: [],
+  hiddenEntities: [],
   groups: [],
   scenes: [],
   automations: [],
@@ -140,6 +141,9 @@ interface AppContextValue {
   toggleEntity: (entity: HaEntity) => Promise<void>;
   setLightState: (entityId: string, update: LightStateUpdate) => Promise<void>;
   toggleFavorite: (entityId: string) => Promise<void>;
+  hideEntity: (entityId: string) => Promise<void>;
+  unhideEntity: (entityId: string) => Promise<void>;
+  unhideAllEntities: () => Promise<void>;
   saveGroup: (group: DeviceGroup) => Promise<void>;
   deleteGroup: (groupId: string) => Promise<void>;
   toggleGroup: (groupId: string, forceState?: "on" | "off") => Promise<void>;
@@ -660,6 +664,126 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [pushToast],
   );
+
+  const hideEntity = useCallback(
+    async (entityId: string) => {
+      const prevConfig = portableConfigRef.current;
+      const currentHidden = prevConfig.hiddenEntities ?? [];
+      if (currentHidden.includes(entityId)) {
+        return;
+      }
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        hiddenEntities: [...currentHidden, entityId],
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        pushToast({
+          severity: "info",
+          title: "Appareil masqué",
+          description: "Utilisez le filtre « Masqués » pour le réafficher à tout moment.",
+        });
+        return;
+      }
+
+      try {
+        await savePortableConfig(nextConfig);
+        pushToast({
+          severity: "info",
+          title: "Appareil masqué",
+          description: "Utilisez le filtre « Masqués » pour le réafficher à tout moment.",
+        });
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible de masquer l'appareil",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
+
+  const unhideEntity = useCallback(
+    async (entityId: string) => {
+      const prevConfig = portableConfigRef.current;
+      const currentHidden = prevConfig.hiddenEntities ?? [];
+      if (!currentHidden.includes(entityId)) {
+        return;
+      }
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        hiddenEntities: currentHidden.filter((id) => id !== entityId),
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        pushToast({
+          severity: "success",
+          title: "Appareil réaffiché",
+          description: "L'appareil est de nouveau visible dans le tableau de bord.",
+        });
+        return;
+      }
+
+      try {
+        await savePortableConfig(nextConfig);
+        pushToast({
+          severity: "success",
+          title: "Appareil réaffiché",
+          description: "L'appareil est de nouveau visible dans le tableau de bord.",
+        });
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible de réafficher l'appareil",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
+
+  const unhideAllEntities = useCallback(async () => {
+    const prevConfig = portableConfigRef.current;
+    const currentHidden = prevConfig.hiddenEntities ?? [];
+    if (currentHidden.length === 0) {
+      return;
+    }
+    const nextConfig: AetherPortableConfig = {
+      ...prevConfig,
+      hiddenEntities: [],
+    };
+
+    setPortableConfig(nextConfig);
+    if (!isTauriRuntime()) {
+      pushToast({
+        severity: "success",
+        title: "Tous les appareils ont été réaffichés",
+        description: `${currentHidden.length} appareil(s) restauré(s) dans le tableau de bord.`,
+      });
+      return;
+    }
+
+    try {
+      await savePortableConfig(nextConfig);
+      pushToast({
+        severity: "success",
+        title: "Tous les appareils ont été réaffichés",
+        description: `${currentHidden.length} appareil(s) restauré(s) dans le tableau de bord.`,
+      });
+    } catch (err: unknown) {
+      setPortableConfig(prevConfig);
+      pushToast({
+        severity: "error",
+        title: "Impossible de réafficher les appareils",
+        description: String(err),
+      });
+    }
+  }, [pushToast]);
 
   const saveGroup = useCallback(
     async (group: DeviceGroup) => {
@@ -2234,6 +2358,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleEntity,
       setLightState,
       toggleFavorite,
+      hideEntity,
+      unhideEntity,
+      unhideAllEntities,
       saveGroup,
       deleteGroup,
       toggleGroup,
@@ -2292,6 +2419,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleEntity,
       setLightState,
       toggleFavorite,
+      hideEntity,
+      unhideEntity,
+      unhideAllEntities,
       saveGroup,
       deleteGroup,
       toggleGroup,
