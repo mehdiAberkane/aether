@@ -4,6 +4,7 @@ import {
   Cpu,
   Eye,
   EyeOff,
+  FlaskConical,
   Home,
   Layers,
   LayoutGrid,
@@ -43,6 +44,7 @@ export function DashboardPage() {
     portableConfig,
     runScene,
     unhideAllEntities,
+    enableMockMode,
     haStatus,
     haVersion,
     areas,
@@ -325,6 +327,13 @@ export function DashboardPage() {
                 leftIcon={<ArrowRight className="h-4 w-4" />}
               >
                 Configurer dans Paramètres
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={enableMockMode}
+                leftIcon={<FlaskConical className="h-4 w-4 text-violet-300" />}
+              >
+                Essayer en mode Bac à sable
               </Button>
               <Button variant="secondary" onClick={() => setGuideOpen(true)}>
                 Guide rapide

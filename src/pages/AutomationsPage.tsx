@@ -12,6 +12,7 @@ import {
   Zap,
 } from "lucide-react";
 import { AutomationEditorModal } from "../components/automations/AutomationEditorModal";
+import { DryRunSimulatorCard } from "../components/automations/DryRunSimulatorCard";
 import {
   SceneEditorModal,
   getSceneIconComponent,
@@ -357,6 +358,8 @@ export function AutomationsPage() {
             </div>
           )}
         </Card>
+
+        <DryRunSimulatorCard />
       </div>
 
       <SceneEditorModal
