@@ -115,6 +115,25 @@ export interface CircadianConfig {
   manualOverrideMinutes: number;
 }
 
+export type EnergyTariffMode = "base" | "hp_hc";
+
+export interface EnergyConfig {
+  tariffMode: EnergyTariffMode;
+  /** Tarif Base en millièmes d'euro / kWh (ex. 251 = 0,251 €/kWh). */
+  baseRateMilliEur: number;
+  /** Tarif Heures Pleines en millièmes d'euro / kWh (ex. 270 = 0,270 €/kWh). */
+  peakRateMilliEur: number;
+  /** Tarif Heures Creuses en millièmes d'euro / kWh (ex. 207 = 0,207 €/kWh). */
+  offPeakRateMilliEur: number;
+  offPeakStart: string;
+  offPeakEnd: string;
+  vitalEntityIds: string[];
+  forgottenDeviceAlertEnabled: boolean;
+  forgottenPowerThresholdWatts: number;
+  forgottenLockedMinutes: number;
+  forgottenAutoCutoff: boolean;
+}
+
 export interface AetherPortableConfig {
   schemaVersion: number;
   homeAssistantUrl?: string | null;
@@ -128,6 +147,7 @@ export interface AetherPortableConfig {
   pcContext?: PcContextConfig;
   appearance?: AppearancePreferences;
   circadian?: CircadianConfig;
+  energy?: EnergyConfig;
 }
 
 export interface ConfigSummary {

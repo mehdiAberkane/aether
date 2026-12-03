@@ -58,6 +58,7 @@ import type {
   AutomationRule,
   CircadianConfig,
   DeviceGroup,
+  EnergyConfig,
   PcContextConfig,
   PcContextRule,
   Scene,
@@ -83,6 +84,12 @@ import {
   isLightSignificantlyDifferent,
   resolveCircadianConfig,
 } from "../utils/circadianEngine";
+import {
+  DEFAULT_ENERGY_CONFIG,
+  detectForgottenDevices,
+  resolveEnergyConfig,
+  type ForgottenDeviceAlert,
+} from "../utils/energyEngine";
 import { getEntityDomain, isEntityActive } from "../utils/haEntities";
 import {
   applyMockHaService,
@@ -182,6 +189,9 @@ interface AppContextValue {
   updateCircadianConfig: (patch: Partial<CircadianConfig>) => Promise<void>;
   applyCircadianNow: () => Promise<void>;
   resumeCircadianEntity: (entityId: string) => void;
+  forgottenAlerts: ForgottenDeviceAlert[];
+  updateEnergyConfig: (patch: Partial<EnergyConfig>) => Promise<void>;
+  toggleVitalEntity: (entityId: string) => Promise<void>;
   portableConfig: AetherPortableConfig;
   setPortableConfig: (config: AetherPortableConfig) => void;
   refreshPortableConfig: () => Promise<void>;
@@ -222,11 +232,14 @@ function AppProviderInner({ children }: { children: ReactNode }) {
   >([]);
   const [wallpaperDataUrl, setWallpaperDataUrl] = useState<string | null>(null);
   const [circadianPauses, setCircadianPauses] = useState<Record<string, number>>({});
+  const [forgottenAlerts, setForgottenAlerts] = useState<ForgottenDeviceAlert[]>([]);
   const circadianPausesRef = useRef<Record<string, number>>({});
   const lastCircadianWriteAtRef = useRef<Record<string, number>>({});
   const lastCircadianTargetRef = useRef<
     Record<string, { kelvin: number; brightness: number }>
   >({});
+  const sessionLockedSinceRef = useRef<number | null>(null);
+  const forgottenNotifiedRef = useRef(false);
 
   const appearanceSaveTimerRef = useRef<number | null>(null);
   const lastTimeTriggerRef = useRef<Map<string, string>>(new Map());
@@ -590,6 +603,16 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     async (entity: HaEntity) => {
       const domain = getEntityDomain(entity.entity_id);
       const currentlyActive = isEntityActive(entity);
+      const energyCfg = resolveEnergyConfig(portableConfigRef.current.energy);
+      if (currentlyActive && energyCfg.vitalEntityIds.includes(entity.entity_id)) {
+        pushToast({
+          severity: "warning",
+          title: "Prise vitale protégée",
+          description:
+            "Cet appareil est verrouillé contre la coupure accidentelle. Déverrouillez-le dans le Cockpit Énergie pour l'éteindre.",
+        });
+        return;
+      }
       const service = currentlyActive ? "turn_off" : "turn_on";
       const optimisticState = currentlyActive ? "off" : "on";
       const previous = entityStore.getEntity(entity.entity_id);
@@ -607,7 +630,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
         }
       }
     },
-    [callService],
+    [callService, pushToast],
   );
 
   const pauseCircadianForEntities = useCallback(
@@ -753,6 +776,54 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       description: "Les lampes allumées ont été ajustées à la courbe solaire actuelle.",
     });
   }, [applyCircadianTick, pushToast]);
+
+  const updateEnergyConfig = useCallback(
+    async (patch: Partial<EnergyConfig>) => {
+      const prevConfig = portableConfigRef.current;
+      const merged = resolveEnergyConfig({
+        ...(prevConfig.energy ?? DEFAULT_ENERGY_CONFIG),
+        ...patch,
+      });
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        energy: merged,
+      };
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) {
+        return;
+      }
+      try {
+        await savePortableConfig(nextConfig);
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible d'enregistrer la configuration Énergie",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
+
+  const toggleVitalEntity = useCallback(
+    async (entityId: string) => {
+      const cur = resolveEnergyConfig(portableConfigRef.current.energy);
+      const exists = cur.vitalEntityIds.includes(entityId);
+      const nextVitals = exists
+        ? cur.vitalEntityIds.filter((id) => id !== entityId)
+        : [...cur.vitalEntityIds, entityId];
+      await updateEnergyConfig({ vitalEntityIds: nextVitals });
+      pushToast({
+        severity: "info",
+        title: exists ? "Prise déverrouillée" : "Prise vitale protégée",
+        description: exists
+          ? "La coupure de cet appareil est de nouveau autorisée."
+          : "Coupure accidentelle bloquée (clics, groupes et coupe-veille).",
+      });
+    },
+    [updateEnergyConfig, pushToast],
+  );
 
   const setLightState = useCallback(
     async (entityId: string, update: LightStateUpdate) => {
@@ -1040,21 +1111,38 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       });
       const targetState = forceState ?? (anyActive ? "off" : "on");
       const service = targetState === "on" ? "turn_on" : "turn_off";
+      const vitalSet = new Set(
+        resolveEnergyConfig(portableConfigRef.current.energy).vitalEntityIds,
+      );
+      const targetEntityIds =
+        targetState === "off"
+          ? group.entityIds.filter((id) => !vitalSet.has(id))
+          : group.entityIds;
 
-      entityStore.patchEntities(group.entityIds, (cur) => ({
+      if (targetState === "off" && targetEntityIds.length < group.entityIds.length) {
+        pushToast({
+          severity: "warning",
+          title: "Prise(s) vitale(s) préservée(s)",
+          description:
+            "Les appareils verrouillés du groupe n'ont pas été éteints.",
+        });
+      }
+      if (targetEntityIds.length === 0) return;
+
+      entityStore.patchEntities(targetEntityIds, (cur) => ({
         ...cur,
         state: targetState,
       }));
 
       await Promise.allSettled(
-        group.entityIds.map((entityId) =>
+        targetEntityIds.map((entityId) =>
           callService(getEntityDomain(entityId), service, {
             entity_id: entityId,
           }),
         ),
       );
     },
-    [callService],
+    [callService, pushToast],
   );
 
   const setGroupLightState = useCallback(
@@ -2355,6 +2443,67 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     pauseCircadianForEntities,
   ]);
 
+  // Surveillance coupe-veille : détecte les appareils énergivores oubliés
+  // lorsque la session Windows reste verrouillée au-delà du seuil configuré.
+  useEffect(() => {
+    if (!pcContext.sessionLocked) {
+      sessionLockedSinceRef.current = null;
+      forgottenNotifiedRef.current = false;
+      setForgottenAlerts([]);
+      return;
+    }
+
+    if (sessionLockedSinceRef.current === null) {
+      sessionLockedSinceRef.current = Date.now();
+    }
+
+    const checkForgotten = () => {
+      if (sessionLockedSinceRef.current === null) return;
+      const lockedMin = (Date.now() - sessionLockedSinceRef.current) / 60_000;
+      const energyCfg = resolveEnergyConfig(portableConfigRef.current.energy);
+      const alerts = detectForgottenDevices(
+        entityStore.getSnapshot(),
+        energyCfg,
+        lockedMin,
+      );
+      setForgottenAlerts(alerts);
+
+      if (alerts.length > 0 && !forgottenNotifiedRef.current) {
+        forgottenNotifiedRef.current = true;
+        const summary = alerts
+          .map((a) => `${a.sensorName} (${a.watts} W)`)
+          .join(", ");
+        pushToast({
+          severity: "warning",
+          title: "Appareil oublié sous tension détecté",
+          description: `Session verrouillée depuis ${alerts[0].lockedMinutes} min : ${summary}.`,
+          durationMs: 8000,
+        });
+
+        if (energyCfg.forgottenAutoCutoff) {
+          const vitalSet = new Set(energyCfg.vitalEntityIds);
+          const switchesToCut = Object.values(entityStore.getSnapshot()).filter(
+            (e) =>
+              getEntityDomain(e.entity_id) === "switch" &&
+              e.state === "on" &&
+              !vitalSet.has(e.entity_id),
+          );
+          if (switchesToCut.length > 0) {
+            void Promise.allSettled(
+              switchesToCut.map((sw) =>
+                callService("switch", "turn_off", { entity_id: sw.entity_id }),
+              ),
+            );
+          }
+        }
+      }
+    };
+
+    checkForgotten();
+    const timer = window.setInterval(checkForgotten, 60_000);
+    return () => window.clearInterval(timer);
+  }, [pcContext.sessionLocked, callService, pushToast]);
+
   // Moteur d'automatisations : déclencheur au démarrage d'Aether (une fois HA connecté).
   useEffect(() => {
     if (haStatus !== "connected" || appStartTriggeredRef.current) {
@@ -2621,6 +2770,9 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       updateCircadianConfig,
       applyCircadianNow,
       resumeCircadianEntity,
+      forgottenAlerts,
+      updateEnergyConfig,
+      toggleVitalEntity,
       portableConfig,
       setPortableConfig,
       refreshPortableConfig,
@@ -2683,6 +2835,9 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       updateCircadianConfig,
       applyCircadianNow,
       resumeCircadianEntity,
+      forgottenAlerts,
+      updateEnergyConfig,
+      toggleVitalEntity,
       portableConfig,
       refreshPortableConfig,
     ],

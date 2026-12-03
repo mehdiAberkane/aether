@@ -14,6 +14,7 @@ import {
   Play,
   Plug,
   Power,
+  ShieldCheck,
   Star,
   Thermometer,
   ToggleLeft,
@@ -43,6 +44,7 @@ interface DeviceCardProps {
   areaName?: string;
   isFavorite: boolean;
   isHidden?: boolean;
+  isVital?: boolean;
   onOpenLightControl: (entity: HaEntity) => void;
 }
 
@@ -78,6 +80,7 @@ export const DeviceCard = memo(function DeviceCard({
   areaName,
   isFavorite,
   isHidden = false,
+  isVital = false,
   onOpenLightControl,
 }: DeviceCardProps) {
   const liveEntity = useEntity(initialEntity.entity_id);
@@ -243,6 +246,15 @@ export const DeviceCard = memo(function DeviceCard({
                   {areaName}
                 </span>
               )}
+              {isVital && (
+                <span
+                  title="Prise vitale protégée contre la coupure accidentelle"
+                  className="inline-flex items-center gap-0.5 rounded-md border border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
+                >
+                  <ShieldCheck className="h-2.5 w-2.5" />
+                  <span>Vitale</span>
+                </span>
+              )}
               <span
                 className="truncate font-mono text-[10px] text-slate-500"
                 title={entity.entity_id}
@@ -308,15 +320,27 @@ export const DeviceCard = memo(function DeviceCard({
               type="button"
               disabled={unavailable}
               onClick={() => void toggleEntity(entity)}
-              title={active ? "Éteindre" : "Allumer"}
+              title={
+                isVital && active
+                  ? "Prise vitale protégée contre la coupure accidentelle"
+                  : active
+                    ? "Éteindre"
+                    : "Allumer"
+              }
               aria-label={active ? `Éteindre ${name}` : `Allumer ${name}`}
               className={`flex h-8 w-8 items-center justify-center rounded-xl border transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${
-                active
-                  ? "border-sky-400/50 bg-sky-500 text-slate-950 hover:bg-sky-400"
-                  : "border-slate-700 bg-slate-800/90 text-slate-300 hover:border-slate-600 hover:bg-slate-700"
+                isVital && active
+                  ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30"
+                  : active
+                    ? "border-sky-400/50 bg-sky-500 text-slate-950 hover:bg-sky-400"
+                    : "border-slate-700 bg-slate-800/90 text-slate-300 hover:border-slate-600 hover:bg-slate-700"
               }`}
             >
-              <Power className="h-4 w-4" />
+              {isVital && active ? (
+                <ShieldCheck className="h-4 w-4" />
+              ) : (
+                <Power className="h-4 w-4" />
+              )}
             </button>
           )}
         </div>
