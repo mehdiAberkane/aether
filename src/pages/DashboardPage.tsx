@@ -8,9 +8,11 @@ import {
   Lightbulb,
   PlugZap,
   SlidersHorizontal,
+  Sparkles,
   Star,
   Zap,
 } from "lucide-react";
+import { getSceneIconComponent } from "../components/automations/SceneEditorModal";
 import { DeviceCard } from "../components/devices/DeviceCard";
 import { LightControlModal } from "../components/devices/LightControlModal";
 import { GroupCard } from "../components/groups/GroupCard";
@@ -33,6 +35,7 @@ export function DashboardPage() {
   const {
     setActivePage,
     portableConfig,
+    runScene,
     haStatus,
     haVersion,
     entities,
@@ -306,6 +309,49 @@ export function DashboardPage() {
                 {portableConfig.groups.map((group) => (
                   <GroupCard key={group.id} group={group} compact />
                 ))}
+              </div>
+            </section>
+          )}
+
+          {portableConfig.scenes.length > 0 && (
+            <section className="flex flex-col gap-3">
+              <div className="flex items-center justify-between">
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+                  <Sparkles className="h-4 w-4 text-violet-400" />
+                  <span>Mes scènes</span>
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setActivePage("automations")}
+                  className="text-xs font-medium text-sky-400 hover:text-sky-300 cursor-pointer"
+                >
+                  Gérer les scènes
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2.5">
+                {portableConfig.scenes.map((scene) => {
+                  const Icon = getSceneIconComponent(scene.icon);
+                  return (
+                    <button
+                      key={scene.id}
+                      type="button"
+                      onClick={() => void runScene(scene.id)}
+                      className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-800 bg-slate-900/75 px-3.5 py-2.5 text-left transition hover:border-violet-400/50 hover:bg-violet-500/10"
+                    >
+                      <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-violet-500/15 text-violet-300">
+                        <Icon className="h-3.5 w-3.5" />
+                      </span>
+                      <span>
+                        <span className="block text-xs font-semibold text-slate-100">
+                          {scene.name}
+                        </span>
+                        <span className="block text-[10px] text-slate-400">
+                          {scene.actions.length} appareil(s)
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </section>
           )}

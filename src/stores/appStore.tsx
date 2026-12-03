@@ -55,9 +55,11 @@ import {
 import type {
   AetherPortableConfig,
   AppearancePreferences,
+  AutomationRule,
   DeviceGroup,
   PcContextConfig,
   PcContextRule,
+  Scene,
   ShortcutBinding,
 } from "../types/config";
 import type { HaArea, HaCredentialsStatus, HaEntity } from "../types/ha";
@@ -72,6 +74,12 @@ import {
   applyAppearanceToDocument,
   resolveAppearance,
 } from "../utils/appearance";
+import {
+  evaluateAutomationConditions,
+  formatCurrentHhMm,
+  formatDateMinuteKey,
+  type AutomationExecutionLog,
+} from "../utils/automationEngine";
 import { getEntityDomain, isEntityActive } from "../utils/haEntities";
 
 const DEFAULT_PORTABLE_CONFIG: AetherPortableConfig = {
@@ -139,6 +147,14 @@ interface AppContextValue {
     groupId: string,
     update: LightStateUpdate,
   ) => Promise<void>;
+  saveScene: (scene: Scene) => Promise<void>;
+  deleteScene: (sceneId: string) => Promise<void>;
+  runScene: (sceneId: string) => Promise<void>;
+  saveAutomation: (rule: AutomationRule) => Promise<void>;
+  deleteAutomation: (ruleId: string) => Promise<void>;
+  toggleAutomationEnabled: (ruleId: string, enabled: boolean) => Promise<void>;
+  runAutomationRule: (ruleId: string, manual?: boolean) => Promise<void>;
+  automationLogs: AutomationExecutionLog[];
   shortcutStatus: ShortcutSyncReport;
   saveShortcut: (shortcut: ShortcutBinding) => Promise<void>;
   deleteShortcut: (shortcutId: string) => Promise<void>;
@@ -197,11 +213,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [pcContextActivity, setPcContextActivity] = useState<
     PcContextActivityEntry[]
   >([]);
+  const [automationLogs, setAutomationLogs] = useState<
+    AutomationExecutionLog[]
+  >([]);
   const [wallpaperDataUrl, setWallpaperDataUrl] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const timersRef = useRef<Map<string, number>>(new Map());
   const appearanceSaveTimerRef = useRef<number | null>(null);
+  const lastTimeTriggerRef = useRef<Map<string, string>>(new Map());
+  const prevEntityStatesRef = useRef<Record<string, string>>({});
+  const appStartTriggeredRef = useRef(false);
   const wsClientRef = useRef<HaWebSocketClient | null>(null);
   const portableConfigRef = useRef<AetherPortableConfig>(portableConfig);
   const entitiesRef = useRef<Record<string, HaEntity>>(entities);
@@ -807,6 +829,323 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
     },
     [callService],
+  );
+
+  const pushAutomationLog = useCallback(
+    (
+      ruleId: string,
+      ruleName: string,
+      triggerLabel: string,
+      status: AutomationExecutionLog["status"],
+      detail: string,
+    ) => {
+      const now = new Date();
+      const timestamp = now.toLocaleTimeString("fr-FR", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+      const id = `${now.getTime()}-${Math.random().toString(36).slice(2, 6)}`;
+      setAutomationLogs((prev) => [
+        { id, ruleId, ruleName, triggerLabel, status, detail, timestamp },
+        ...prev.slice(0, 19),
+      ]);
+    },
+    [],
+  );
+
+  const runScene = useCallback(
+    async (sceneId: string) => {
+      const scene = portableConfigRef.current.scenes.find(
+        (s) => s.id === sceneId,
+      );
+      if (!scene) return;
+
+      await Promise.allSettled(
+        scene.actions.map((action) => {
+          const domain = getEntityDomain(action.entityId);
+          const service = action.state === "on" ? "turn_on" : "turn_off";
+          const data: Record<string, unknown> = { entity_id: action.entityId };
+          if (action.state === "on" && domain === "light") {
+            if (typeof action.brightness === "number") {
+              data.brightness = action.brightness;
+            }
+            if (Array.isArray(action.rgbColor)) {
+              data.rgb_color = action.rgbColor;
+            } else if (typeof action.colorTempKelvin === "number") {
+              data.color_temp_kelvin = action.colorTempKelvin;
+            }
+          }
+          return callService(domain, service, data);
+        }),
+      );
+
+      pushToast({
+        severity: "success",
+        title: `Scène « ${scene.name} » activée`,
+        description: `${scene.actions.length} appareil(s) mis à jour.`,
+      });
+    },
+    [callService, pushToast],
+  );
+
+  const saveScene = useCallback(
+    async (scene: Scene) => {
+      const prevConfig = portableConfigRef.current;
+      const exists = prevConfig.scenes.some((s) => s.id === scene.id);
+      const nextScenes = exists
+        ? prevConfig.scenes.map((s) => (s.id === scene.id ? scene : s))
+        : [...prevConfig.scenes, scene];
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        scenes: nextScenes,
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) return;
+
+      try {
+        await savePortableConfig(nextConfig);
+        pushToast({
+          severity: "success",
+          title: exists ? "Scène mise à jour" : "Scène créée",
+          description: `« ${scene.name} » (${scene.actions.length} action(s)) enregistrée.`,
+        });
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible d'enregistrer la scène",
+          description: String(err),
+        });
+        throw err;
+      }
+    },
+    [pushToast],
+  );
+
+  const deleteScene = useCallback(
+    async (sceneId: string) => {
+      const prevConfig = portableConfigRef.current;
+      const target = prevConfig.scenes.find((s) => s.id === sceneId);
+      const curPc = prevConfig.pcContext ?? DEFAULT_PC_CONTEXT_CONFIG;
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        scenes: prevConfig.scenes.filter((s) => s.id !== sceneId),
+        shortcuts: prevConfig.shortcuts.filter(
+          (s) => !(s.actionType === "run_scene" && s.targetId === sceneId),
+        ),
+        automations: prevConfig.automations.map((rule) => ({
+          ...rule,
+          actions: rule.actions.filter(
+            (a) => !(a.kind === "run_scene" && a.targetId === sceneId),
+          ),
+        })),
+        pcContext: {
+          ...curPc,
+          rules: curPc.rules.filter(
+            (r) => !(r.targetType === "scene" && r.targetId === sceneId),
+          ),
+        },
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) return;
+
+      try {
+        await savePortableConfig(nextConfig);
+        pushToast({
+          severity: "info",
+          title: "Scène supprimée",
+          description: target ? `« ${target.name} » a été retirée.` : undefined,
+        });
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible de supprimer la scène",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
+
+  const executeAutomation = useCallback(
+    async (rule: AutomationRule, triggerLabel: string, ignoreConditions = false) => {
+      if (
+        !ignoreConditions &&
+        !evaluateAutomationConditions(rule.conditions, entitiesRef.current)
+      ) {
+        pushAutomationLog(
+          rule.id,
+          rule.name,
+          triggerLabel,
+          "skipped",
+          "Conditions non remplies",
+        );
+        return;
+      }
+
+      try {
+        for (const action of rule.actions) {
+          if (action.kind === "wait") {
+            const secs = Math.max(1, Math.min(3600, action.delaySeconds ?? 1));
+            await new Promise((resolve) => window.setTimeout(resolve, secs * 1000));
+          } else if (action.kind === "entity_set" && action.targetId) {
+            const domain = getEntityDomain(action.targetId);
+            const service = action.state === "off" ? "turn_off" : "turn_on";
+            const data: Record<string, unknown> = { entity_id: action.targetId };
+            if (service === "turn_on" && domain === "light") {
+              if (typeof action.brightness === "number") {
+                data.brightness = action.brightness;
+              }
+              if (Array.isArray(action.rgbColor)) {
+                data.rgb_color = action.rgbColor;
+              }
+            }
+            await callService(domain, service, data);
+          } else if (action.kind === "group_set" && action.targetId) {
+            await toggleGroup(
+              action.targetId,
+              action.state === "off" ? "off" : "on",
+            );
+          } else if (action.kind === "run_scene" && action.targetId) {
+            await runScene(action.targetId);
+          }
+        }
+        pushAutomationLog(
+          rule.id,
+          rule.name,
+          triggerLabel,
+          "success",
+          `${rule.actions.length} action(s) exécutée(s)`,
+        );
+      } catch (err: unknown) {
+        pushAutomationLog(
+          rule.id,
+          rule.name,
+          triggerLabel,
+          "error",
+          String(err),
+        );
+      }
+    },
+    [callService, pushAutomationLog, runScene, toggleGroup],
+  );
+
+  const runAutomationRule = useCallback(
+    async (ruleId: string, manual = true) => {
+      const rule = portableConfigRef.current.automations.find(
+        (r) => r.id === ruleId,
+      );
+      if (!rule) return;
+      await executeAutomation(
+        rule,
+        manual ? "Test manuel" : rule.trigger.kind,
+        manual,
+      );
+      if (manual) {
+        pushToast({
+          severity: "success",
+          title: `Règle « ${rule.name} » exécutée`,
+        });
+      }
+    },
+    [executeAutomation, pushToast],
+  );
+
+  const saveAutomation = useCallback(
+    async (rule: AutomationRule) => {
+      const prevConfig = portableConfigRef.current;
+      const exists = prevConfig.automations.some((r) => r.id === rule.id);
+      const nextAutomations = exists
+        ? prevConfig.automations.map((r) => (r.id === rule.id ? rule : r))
+        : [...prevConfig.automations, rule];
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        automations: nextAutomations,
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) return;
+
+      try {
+        await savePortableConfig(nextConfig);
+        pushToast({
+          severity: "success",
+          title: exists ? "Règle mise à jour" : "Règle créée",
+          description: `« ${rule.name} » enregistrée.`,
+        });
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible d'enregistrer la règle",
+          description: String(err),
+        });
+        throw err;
+      }
+    },
+    [pushToast],
+  );
+
+  const deleteAutomation = useCallback(
+    async (ruleId: string) => {
+      const prevConfig = portableConfigRef.current;
+      const target = prevConfig.automations.find((r) => r.id === ruleId);
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        automations: prevConfig.automations.filter((r) => r.id !== ruleId),
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) return;
+
+      try {
+        await savePortableConfig(nextConfig);
+        pushToast({
+          severity: "info",
+          title: "Règle supprimée",
+          description: target ? `« ${target.name} » a été retirée.` : undefined,
+        });
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible de supprimer la règle",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
+  );
+
+  const toggleAutomationEnabled = useCallback(
+    async (ruleId: string, enabled: boolean) => {
+      const prevConfig = portableConfigRef.current;
+      const nextConfig: AetherPortableConfig = {
+        ...prevConfig,
+        automations: prevConfig.automations.map((r) =>
+          r.id === ruleId ? { ...r, enabled } : r,
+        ),
+      };
+
+      setPortableConfig(nextConfig);
+      if (!isTauriRuntime()) return;
+
+      try {
+        await savePortableConfig(nextConfig);
+      } catch (err: unknown) {
+        setPortableConfig(prevConfig);
+        pushToast({
+          severity: "error",
+          title: "Impossible de modifier l'état de la règle",
+          description: String(err),
+        });
+      }
+    },
+    [pushToast],
   );
 
   const refreshShortcutStatus = useCallback(async () => {
@@ -1549,6 +1888,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void listen<PcContextEventPayload>("aether:pc-context-event", (event) => {
       const payload = event.payload;
       const cfg = portableConfigRef.current;
+
+      // Déclenche aussi les règles d'automatisation de type `pc_event`.
+      for (const autoRule of cfg.automations) {
+        if (
+          autoRule.enabled &&
+          autoRule.trigger.kind === "pc_event" &&
+          autoRule.trigger.event === payload.event
+        ) {
+          void executeAutomation(autoRule, `PC : ${payload.event}`);
+        }
+      }
+
       const pcCfg = cfg.pcContext ?? DEFAULT_PC_CONTEXT_CONFIG;
       if (!pcCfg.enabled) return;
 
@@ -1626,7 +1977,62 @@ export function AppProvider({ children }: { children: ReactNode }) {
       unlistenSnapshot?.();
       unlistenEvent?.();
     };
-  }, [callService, pushPcActivity]);
+  }, [callService, executeAutomation, pushPcActivity]);
+
+  // Moteur d'automatisations : déclencheur horaire (HH:MM, vérifié toutes les 15 s).
+  useEffect(() => {
+    const checkTimeRules = () => {
+      const now = new Date();
+      const hhmm = formatCurrentHhMm(now);
+      const minuteKey = formatDateMinuteKey(now);
+      for (const rule of portableConfigRef.current.automations) {
+        if (!rule.enabled || rule.trigger.kind !== "time") continue;
+        if (rule.trigger.time !== hhmm) continue;
+        if (lastTimeTriggerRef.current.get(rule.id) === minuteKey) continue;
+        lastTimeTriggerRef.current.set(rule.id, minuteKey);
+        void executeAutomation(rule, `Horaire (${hhmm})`);
+      }
+    };
+
+    checkTimeRules();
+    const timer = window.setInterval(checkTimeRules, 15_000);
+    return () => window.clearInterval(timer);
+  }, [executeAutomation]);
+
+  // Moteur d'automatisations : déclencheur sur changement d'état d'une entité HA.
+  useEffect(() => {
+    const prevStates = prevEntityStatesRef.current;
+    const isInitialLoad = Object.keys(prevStates).length === 0;
+    const nextStates: Record<string, string> = {};
+
+    for (const [id, ent] of Object.entries(entities)) {
+      nextStates[id] = ent.state;
+      if (!isInitialLoad && prevStates[id] !== undefined && prevStates[id] !== ent.state) {
+        for (const rule of portableConfigRef.current.automations) {
+          if (!rule.enabled || rule.trigger.kind !== "entity_state") continue;
+          if (rule.trigger.entityId !== id) continue;
+          const expected = (rule.trigger.toState ?? "").trim().toLowerCase();
+          if (expected && ent.state.toLowerCase() !== expected) continue;
+          void executeAutomation(rule, `${id} → ${ent.state}`);
+        }
+      }
+    }
+
+    prevEntityStatesRef.current = nextStates;
+  }, [entities, executeAutomation]);
+
+  // Moteur d'automatisations : déclencheur au démarrage d'Aether (une fois HA connecté).
+  useEffect(() => {
+    if (haStatus !== "connected" || appStartTriggeredRef.current) {
+      return;
+    }
+    appStartTriggeredRef.current = true;
+    for (const rule of portableConfigRef.current.automations) {
+      if (rule.enabled && rule.trigger.kind === "app_start") {
+        void executeAutomation(rule, "Démarrage d'Aether");
+      }
+    }
+  }, [haStatus, executeAutomation]);
 
   // Synchronise les entités, groupes et scènes vers la fenêtre overlay de la Palette de commandes.
   useEffect(() => {
@@ -1830,6 +2236,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deleteGroup,
       toggleGroup,
       setGroupLightState,
+      saveScene,
+      deleteScene,
+      runScene,
+      saveAutomation,
+      deleteAutomation,
+      toggleAutomationEnabled,
+      runAutomationRule,
+      automationLogs,
       shortcutStatus,
       saveShortcut,
       deleteShortcut,
@@ -1880,6 +2294,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       deleteGroup,
       toggleGroup,
       setGroupLightState,
+      saveScene,
+      deleteScene,
+      runScene,
+      saveAutomation,
+      deleteAutomation,
+      toggleAutomationEnabled,
+      runAutomationRule,
+      automationLogs,
       shortcutStatus,
       saveShortcut,
       deleteShortcut,
