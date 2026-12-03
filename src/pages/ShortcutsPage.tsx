@@ -18,6 +18,8 @@ import { StatusBadge } from "../components/ui/StatusBadge";
 import { Switch } from "../components/ui/Switch";
 import { toggleCommandPalette } from "../services/paletteService";
 import { useAppStore } from "../stores/appStore";
+import { useEntitiesMap } from "../stores/entityStore";
+import { useUiStore } from "../stores/uiStore";
 import type { ShortcutBinding } from "../types/config";
 import { getEntityName } from "../utils/haEntities";
 import {
@@ -39,15 +41,14 @@ function getActionMeta(actionType: ShortcutBinding["actionType"]) {
 }
 
 export function ShortcutsPage() {
+  const { searchQuery, pushToast } = useUiStore();
+  const entities = useEntitiesMap();
   const {
     portableConfig,
-    entities,
-    searchQuery,
     shortcutStatus,
     saveShortcut,
     deleteShortcut,
     toggleShortcutEnabled,
-    pushToast,
   } = useAppStore();
 
   const [editorOpen, setEditorOpen] = useState(false);

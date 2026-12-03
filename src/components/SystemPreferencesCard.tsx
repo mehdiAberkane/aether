@@ -7,15 +7,14 @@ import {
   type SystemSettings,
 } from "../services/systemService";
 import { useAppStore } from "../stores/appStore";
+import { useUiActions } from "../stores/uiStore";
+import { isTauriRuntime } from "../utils/runtime";
 import { Card } from "./ui/Card";
 import { StatusBadge } from "./ui/StatusBadge";
 
-function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
 export function SystemPreferencesCard() {
-  const { pushToast, setPortableConfig, portableConfig } = useAppStore();
+  const { pushToast } = useUiActions();
+  const { setPortableConfig, portableConfig } = useAppStore();
   const [settings, setSettings] = useState<SystemSettings>({
     minimizeToTray: true,
     autostartEnabled: false,

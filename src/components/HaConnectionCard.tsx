@@ -13,22 +13,24 @@ import {
 } from "lucide-react";
 import { testHaConnection } from "../services/haService";
 import { useAppStore } from "../stores/appStore";
+import { useEntitiesMap } from "../stores/entityStore";
+import { useUiActions } from "../stores/uiStore";
 import type { HaConnectionTestResult } from "../types/ha";
 import { Button } from "./ui/Button";
 import { Card } from "./ui/Card";
 import { StatusBadge } from "./ui/StatusBadge";
 
 export function HaConnectionCard() {
+  const { pushToast } = useUiActions();
+  const entities = useEntitiesMap();
   const {
     haStatus,
     haVersion,
     haError,
     haCredentialsStatus,
-    entities,
     saveAndConnectHa,
     clearAndDisconnectHa,
     connectHa,
-    pushToast,
   } = useAppStore();
 
   const [url, setUrl] = useState(haCredentialsStatus.url || "http://localhost:8123");

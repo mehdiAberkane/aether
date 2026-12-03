@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { ArrowDownToLine, X } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
+import { useUiStore } from "../../stores/uiStore";
 import { resolveAppearance } from "../../utils/appearance";
 import { Button } from "../ui/Button";
 import { ToastContainer } from "../ui/ToastContainer";
@@ -8,12 +9,10 @@ import { Sidebar } from "./Sidebar";
 import { TopBar } from "./TopBar";
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const { toasts, dismissToast, setActivePage } = useUiStore();
   const {
-    toasts,
-    dismissToast,
     updateState,
     dismissUpdateBanner,
-    setActivePage,
     portableConfig,
     wallpaperDataUrl,
   } = useAppStore();

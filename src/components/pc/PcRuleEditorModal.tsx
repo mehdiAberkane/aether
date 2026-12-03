@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
+import { useEntitiesMap } from "../../stores/entityStore";
 import type { PcContextRule, PcContextTrigger } from "../../types/config";
 import {
   getEntityDomain,
@@ -89,7 +90,8 @@ export function PcRuleEditorModal({
   onClose,
   onSave,
 }: PcRuleEditorModalProps) {
-  const { entities, portableConfig, pcContext } = useAppStore();
+  const { portableConfig, pcContext } = useAppStore();
+  const entities = useEntitiesMap();
 
   const [name, setName] = useState("");
   const [trigger, setTrigger] = useState<PcContextTrigger>("on_air");

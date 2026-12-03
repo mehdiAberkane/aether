@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Search, X } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
+import { useUiStore } from "../../stores/uiStore";
 import type { HaConnectionStatus, NavPageId } from "../../types/navigation";
 import { StatusBadge, type BadgeTone } from "../ui/StatusBadge";
 
@@ -37,8 +38,9 @@ const STATUS_META: Record<
 };
 
 export function TopBar() {
-  const { activePage, setActivePage, searchQuery, setSearchQuery, haStatus } =
-    useAppStore();
+  const { activePage, setActivePage, searchQuery, setSearchQuery } =
+    useUiStore();
+  const { haStatus } = useAppStore();
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {

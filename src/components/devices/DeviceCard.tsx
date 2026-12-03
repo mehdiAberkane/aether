@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   Activity,
   Battery,
@@ -22,6 +22,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
+import { useEntity } from "../../stores/entityStore";
 import type { HaEntity } from "../../types/ha";
 import {
   brightnessToPercent,
@@ -72,13 +73,15 @@ function EntityIcon({ entity, active }: { entity: HaEntity; active: boolean }) {
   return active ? <Power className={cls} /> : <ToggleLeft className={cls} />;
 }
 
-export function DeviceCard({
-  entity,
+export const DeviceCard = memo(function DeviceCard({
+  entity: initialEntity,
   areaName,
   isFavorite,
   isHidden = false,
   onOpenLightControl,
 }: DeviceCardProps) {
+  const liveEntity = useEntity(initialEntity.entity_id);
+  const entity = liveEntity ?? initialEntity;
   const {
     toggleEntity,
     setLightState,
@@ -423,4 +426,4 @@ export function DeviceCard({
       )}
     </article>
   );
-}
+});

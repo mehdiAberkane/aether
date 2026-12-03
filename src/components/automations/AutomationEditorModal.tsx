@@ -9,6 +9,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
+import { useEntitiesMap } from "../../stores/entityStore";
 import type {
   AutomationAction,
   AutomationCondition,
@@ -59,7 +60,8 @@ export function AutomationEditorModal({
   onClose,
   onSave,
 }: AutomationEditorModalProps) {
-  const { entities, portableConfig } = useAppStore();
+  const { portableConfig } = useAppStore();
+  const entities = useEntitiesMap();
 
   const [name, setName] = useState("");
   const [enabled, setEnabled] = useState(true);

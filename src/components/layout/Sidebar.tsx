@@ -7,6 +7,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
+import { useUiStore } from "../../stores/uiStore";
 import type { NavPageId } from "../../types/navigation";
 
 interface NavItem {
@@ -17,8 +18,8 @@ interface NavItem {
 }
 
 export function Sidebar() {
-  const { activePage, setActivePage, portableConfig, appVersion, updateState } =
-    useAppStore();
+  const { activePage, setActivePage } = useUiStore();
+  const { portableConfig, appVersion, updateState } = useAppStore();
 
   const items: NavItem[] = [
     {

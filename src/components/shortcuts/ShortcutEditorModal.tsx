@@ -12,11 +12,13 @@ import {
 } from "lucide-react";
 import { setShortcutRecordingMode } from "../../services/shortcutsService";
 import { useAppStore } from "../../stores/appStore";
+import { useEntitiesMap } from "../../stores/entityStore";
 import type { ShortcutBinding } from "../../types/config";
 import {
   getEntityName,
   isEntityToggleable,
 } from "../../utils/haEntities";
+import { isTauriRuntime } from "../../utils/runtime";
 import {
   captureAcceleratorFromEvent,
   generateShortcutId,
@@ -68,17 +70,14 @@ const ACTION_OPTIONS: Array<{
   },
 ];
 
-function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
 export function ShortcutEditorModal({
   open,
   editingShortcut,
   onClose,
   onSave,
 }: ShortcutEditorModalProps) {
-  const { entities, portableConfig } = useAppStore();
+  const { portableConfig } = useAppStore();
+  const entities = useEntitiesMap();
 
   const [accelerator, setAccelerator] = useState("");
   const [recording, setRecording] = useState(false);

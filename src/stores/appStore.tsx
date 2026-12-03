@@ -63,12 +63,7 @@ import type {
   ShortcutBinding,
 } from "../types/config";
 import type { HaArea, HaCredentialsStatus, HaEntity } from "../types/ha";
-import type {
-  HaConnectionStatus,
-  NavPageId,
-  ToastMessage,
-  ToastSeverity,
-} from "../types/navigation";
+import type { HaConnectionStatus } from "../types/navigation";
 import {
   DEFAULT_APPEARANCE,
   applyAppearanceToDocument,
@@ -81,6 +76,9 @@ import {
   type AutomationExecutionLog,
 } from "../utils/automationEngine";
 import { getEntityDomain, isEntityActive } from "../utils/haEntities";
+import { isTauriRuntime } from "../utils/runtime";
+import { entityStore } from "./entityStore";
+import { UiProvider, useUiActions } from "./uiStore";
 
 const DEFAULT_PORTABLE_CONFIG: AetherPortableConfig = {
   schemaVersion: 1,
@@ -99,13 +97,6 @@ const DEFAULT_HA_CREDS_STATUS: HaCredentialsStatus = {
   tokenPreview: null,
 };
 
-interface PushToastInput {
-  severity: ToastSeverity;
-  title: string;
-  description?: string;
-  durationMs?: number;
-}
-
 export interface LightStateUpdate {
   brightness?: number;
   color_temp_kelvin?: number;
@@ -113,10 +104,6 @@ export interface LightStateUpdate {
 }
 
 interface AppContextValue {
-  activePage: NavPageId;
-  setActivePage: (page: NavPageId) => void;
-  searchQuery: string;
-  setSearchQuery: (query: string) => void;
   appVersion: string;
   updateState: UpdateState;
   checkForUpdates: (manual?: boolean) => Promise<void>;
@@ -126,7 +113,6 @@ interface AppContextValue {
   haVersion: string | null;
   haError: string | null;
   haCredentialsStatus: HaCredentialsStatus;
-  entities: Record<string, HaEntity>;
   areas: Record<string, HaArea>;
   entityAreaMap: Record<string, string>;
   connectHa: () => Promise<void>;
@@ -180,20 +166,12 @@ interface AppContextValue {
   portableConfig: AetherPortableConfig;
   setPortableConfig: (config: AetherPortableConfig) => void;
   refreshPortableConfig: () => Promise<void>;
-  toasts: ToastMessage[];
-  pushToast: (input: PushToastInput) => void;
-  dismissToast: (id: string) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
 
-function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-}
-
-export function AppProvider({ children }: { children: ReactNode }) {
-  const [activePage, setActivePage] = useState<NavPageId>("dashboard");
-  const [searchQuery, setSearchQuery] = useState("");
+function AppProviderInner({ children }: { children: ReactNode }) {
+  const { pushToast } = useUiActions();
   const [appVersion, setAppVersion] = useState(
     typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.0.0",
   );
@@ -204,7 +182,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [haError, setHaError] = useState<string | null>(null);
   const [haCredentialsStatus, setHaCredentialsStatus] =
     useState<HaCredentialsStatus>(DEFAULT_HA_CREDS_STATUS);
-  const [entities, setEntities] = useState<Record<string, HaEntity>>({});
   const [areas, setAreas] = useState<Record<string, HaArea>>({});
   const [entityAreaMap, setEntityAreaMap] = useState<Record<string, string>>({});
   const [portableConfig, setPortableConfig] = useState<AetherPortableConfig>(
@@ -223,16 +200,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     AutomationExecutionLog[]
   >([]);
   const [wallpaperDataUrl, setWallpaperDataUrl] = useState<string | null>(null);
-  const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
-  const timersRef = useRef<Map<string, number>>(new Map());
   const appearanceSaveTimerRef = useRef<number | null>(null);
   const lastTimeTriggerRef = useRef<Map<string, string>>(new Map());
   const prevEntityStatesRef = useRef<Record<string, string>>({});
   const appStartTriggeredRef = useRef(false);
   const wsClientRef = useRef<HaWebSocketClient | null>(null);
   const portableConfigRef = useRef<AetherPortableConfig>(portableConfig);
-  const entitiesRef = useRef<Record<string, HaEntity>>(entities);
   const updateHandleRef = useRef<PendingUpdateHandle | null>(null);
   const pcRuleSnapshotsRef = useRef<
     Map<
@@ -251,34 +225,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     portableConfigRef.current = portableConfig;
     applyAppearanceToDocument(resolveAppearance(portableConfig.appearance));
   }, [portableConfig]);
-
-  useEffect(() => {
-    entitiesRef.current = entities;
-  }, [entities]);
-
-  const dismissToast = useCallback((id: string) => {
-    const timer = timersRef.current.get(id);
-    if (timer !== undefined) {
-      window.clearTimeout(timer);
-      timersRef.current.delete(id);
-    }
-    setToasts((prev) => prev.filter((item) => item.id !== id));
-  }, []);
-
-  const pushToast = useCallback(
-    ({ severity, title, description, durationMs = 4500 }: PushToastInput) => {
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, severity, title, description }]);
-      if (durationMs > 0) {
-        const timer = window.setTimeout(() => {
-          timersRef.current.delete(id);
-          setToasts((prev) => prev.filter((item) => item.id !== id));
-        }, durationMs);
-        timersRef.current.set(id, timer);
-      }
-    },
-    [],
-  );
 
   const dismissUpdateBanner = useCallback(() => {
     setUpdateState((prev) => ({ ...prev, bannerDismissed: true }));
@@ -477,19 +423,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setHaVersion(version);
         },
         onInitialData: (data) => {
-          setEntities(data.entities);
+          entityStore.setAll(data.entities);
           setAreas(data.areas);
           setEntityAreaMap(data.entityAreaMap);
         },
         onEntityChanged: (entityId, newState) => {
-          setEntities((prev) => {
-            if (newState === null) {
-              const next = { ...prev };
-              delete next[entityId];
-              return next;
-            }
-            return { ...prev, [entityId]: newState };
-          });
+          if (newState === null) {
+            entityStore.removeEntity(entityId);
+          } else {
+            entityStore.upsertEntity(newState);
+          }
         },
       });
 
@@ -533,7 +476,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     await clearHaCredentials();
     setHaCredentialsStatus(DEFAULT_HA_CREDS_STATUS);
     setHaVersion(null);
-    setEntities({});
+    entityStore.clear();
     setAreas({});
     setEntityAreaMap({});
   }, [disconnectHa]);
@@ -564,25 +507,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const currentlyActive = isEntityActive(entity);
       const service = currentlyActive ? "turn_off" : "turn_on";
       const optimisticState = currentlyActive ? "off" : "on";
-      const previous = entitiesRef.current[entity.entity_id];
+      const previous = entityStore.getEntity(entity.entity_id);
 
-      setEntities((prev) => {
-        const cur = prev[entity.entity_id];
-        if (!cur) return prev;
-        return {
-          ...prev,
-          [entity.entity_id]: { ...cur, state: optimisticState },
-        };
-      });
+      entityStore.patchEntity(entity.entity_id, (cur) => ({
+        ...cur,
+        state: optimisticState,
+      }));
 
       try {
         await callService(domain, service, { entity_id: entity.entity_id });
       } catch {
         if (previous) {
-          setEntities((prev) => ({
-            ...prev,
-            [entity.entity_id]: previous,
-          }));
+          entityStore.upsertEntity(previous);
         }
       }
     },
@@ -591,31 +527,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const setLightState = useCallback(
     async (entityId: string, update: LightStateUpdate) => {
-      const previous = entitiesRef.current[entityId];
+      const previous = entityStore.getEntity(entityId);
 
-      setEntities((prev) => {
-        const cur = prev[entityId];
-        if (!cur) return prev;
-        return {
-          ...prev,
-          [entityId]: {
-            ...cur,
-            state: "on",
-            attributes: {
-              ...cur.attributes,
-              ...(update.brightness !== undefined
-                ? { brightness: update.brightness }
-                : {}),
-              ...(update.color_temp_kelvin !== undefined
-                ? { color_temp_kelvin: update.color_temp_kelvin }
-                : {}),
-              ...(update.rgb_color !== undefined
-                ? { rgb_color: update.rgb_color }
-                : {}),
-            },
-          },
-        };
-      });
+      entityStore.patchEntity(entityId, (cur) => ({
+        ...cur,
+        state: "on",
+        attributes: {
+          ...cur.attributes,
+          ...(update.brightness !== undefined
+            ? { brightness: update.brightness }
+            : {}),
+          ...(update.color_temp_kelvin !== undefined
+            ? { color_temp_kelvin: update.color_temp_kelvin }
+            : {}),
+          ...(update.rgb_color !== undefined
+            ? { rgb_color: update.rgb_color }
+            : {}),
+        },
+      }));
 
       try {
         await callService("light", "turn_on", {
@@ -624,10 +553,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       } catch {
         if (previous) {
-          setEntities((prev) => ({
-            ...prev,
-            [entityId]: previous,
-          }));
+          entityStore.upsertEntity(previous);
         }
       }
     },
@@ -879,22 +805,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (!group || group.entityIds.length === 0) return;
 
       const anyActive = group.entityIds.some((id) => {
-        const ent = entitiesRef.current[id];
+        const ent = entityStore.getEntity(id);
         return ent ? isEntityActive(ent) : false;
       });
       const targetState = forceState ?? (anyActive ? "off" : "on");
       const service = targetState === "on" ? "turn_on" : "turn_off";
 
-      setEntities((prev) => {
-        const next = { ...prev };
-        for (const entityId of group.entityIds) {
-          const cur = next[entityId];
-          if (cur) {
-            next[entityId] = { ...cur, state: targetState };
-          }
-        }
-        return next;
-      });
+      entityStore.patchEntities(group.entityIds, (cur) => ({
+        ...cur,
+        state: targetState,
+      }));
 
       await Promise.allSettled(
         group.entityIds.map((entityId) =>
@@ -919,31 +839,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
       if (lightIds.length === 0) return;
 
-      setEntities((prev) => {
-        const next = { ...prev };
-        for (const entityId of lightIds) {
-          const cur = next[entityId];
-          if (cur) {
-            next[entityId] = {
-              ...cur,
-              state: "on",
-              attributes: {
-                ...cur.attributes,
-                ...(update.brightness !== undefined
-                  ? { brightness: update.brightness }
-                  : {}),
-                ...(update.color_temp_kelvin !== undefined
-                  ? { color_temp_kelvin: update.color_temp_kelvin }
-                  : {}),
-                ...(update.rgb_color !== undefined
-                  ? { rgb_color: update.rgb_color }
-                  : {}),
-              },
-            };
-          }
-        }
-        return next;
-      });
+      entityStore.patchEntities(lightIds, (cur) => ({
+        ...cur,
+        state: "on",
+        attributes: {
+          ...cur.attributes,
+          ...(update.brightness !== undefined
+            ? { brightness: update.brightness }
+            : {}),
+          ...(update.color_temp_kelvin !== undefined
+            ? { color_temp_kelvin: update.color_temp_kelvin }
+            : {}),
+          ...(update.rgb_color !== undefined
+            ? { rgb_color: update.rgb_color }
+            : {}),
+        },
+      }));
 
       await Promise.allSettled(
         lightIds.map((entityId) =>
@@ -1101,7 +1012,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (rule: AutomationRule, triggerLabel: string, ignoreConditions = false) => {
       if (
         !ignoreConditions &&
-        !evaluateAutomationConditions(rule.conditions, entitiesRef.current)
+        !evaluateAutomationConditions(rule.conditions, entityStore.getSnapshot())
       ) {
         pushAutomationLog(
           rule.id,
@@ -1710,10 +1621,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [pushToast]);
 
   useEffect(() => {
-    const timers = timersRef.current;
     return () => {
-      timers.forEach((timer) => window.clearTimeout(timer));
-      timers.clear();
+      if (appearanceSaveTimerRef.current !== null) {
+        window.clearTimeout(appearanceSaveTimerRef.current);
+        appearanceSaveTimerRef.current = null;
+      }
       wsClientRef.current?.disconnect();
       wsClientRef.current = null;
       if (updateHandleRef.current) {
@@ -1738,7 +1650,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const group = cfg.groups.find((g) => g.id === payload.targetId);
         if (!group || group.entityIds.length === 0) return;
         const anyOn = group.entityIds.some((id) => {
-          const ent = entitiesRef.current[id];
+          const ent = entityStore.getEntity(id);
           return ent ? isEntityActive(ent) : false;
         });
         const service = anyOn ? "turn_off" : "turn_on";
@@ -1800,7 +1712,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const cfg = portableConfigRef.current;
 
         if (payload.actionType === "toggle_entity" && payload.targetId) {
-          const ent = entitiesRef.current[payload.targetId];
+          const ent = entityStore.getEntity(payload.targetId);
           if (ent) {
             void toggleEntity(ent);
           } else {
@@ -1920,7 +1832,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       if (rule.restoreOnEnd && !pcRuleSnapshotsRef.current.has(rule.id)) {
         const captured = entityIds.map((entityId) => {
-          const ent = entitiesRef.current[entityId];
+          const ent = entityStore.getEntity(entityId);
           const wasOn = ent ? isEntityActive(ent) : false;
           const attrs = ent?.attributes;
           return {
@@ -2125,27 +2037,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer);
   }, [executeAutomation]);
 
-  // Moteur d'automatisations : déclencheur sur changement d'état d'une entité HA.
+  // Moteur d'automatisations : déclencheur sur changement d'état d'une entité HA
+  // (abonnement direct à entityStore sans re-render du provider).
   useEffect(() => {
-    const prevStates = prevEntityStatesRef.current;
-    const isInitialLoad = Object.keys(prevStates).length === 0;
-    const nextStates: Record<string, string> = {};
+    const handleEntitiesChange = () => {
+      const currentEntities = entityStore.getSnapshot();
+      const prevStates = prevEntityStatesRef.current;
+      const isInitialLoad = Object.keys(prevStates).length === 0;
+      const nextStates: Record<string, string> = {};
 
-    for (const [id, ent] of Object.entries(entities)) {
-      nextStates[id] = ent.state;
-      if (!isInitialLoad && prevStates[id] !== undefined && prevStates[id] !== ent.state) {
-        for (const rule of portableConfigRef.current.automations) {
-          if (!rule.enabled || rule.trigger.kind !== "entity_state") continue;
-          if (rule.trigger.entityId !== id) continue;
-          const expected = (rule.trigger.toState ?? "").trim().toLowerCase();
-          if (expected && ent.state.toLowerCase() !== expected) continue;
-          void executeAutomation(rule, `${id} → ${ent.state}`);
+      for (const [id, ent] of Object.entries(currentEntities)) {
+        nextStates[id] = ent.state;
+        if (!isInitialLoad && prevStates[id] !== undefined && prevStates[id] !== ent.state) {
+          for (const rule of portableConfigRef.current.automations) {
+            if (!rule.enabled || rule.trigger.kind !== "entity_state") continue;
+            if (rule.trigger.entityId !== id) continue;
+            const expected = (rule.trigger.toState ?? "").trim().toLowerCase();
+            if (expected && ent.state.toLowerCase() !== expected) continue;
+            void executeAutomation(rule, `${id} → ${ent.state}`);
+          }
         }
       }
-    }
 
-    prevEntityStatesRef.current = nextStates;
-  }, [entities, executeAutomation]);
+      prevEntityStatesRef.current = nextStates;
+    };
+
+    handleEntitiesChange();
+    return entityStore.subscribeAll(handleEntitiesChange);
+  }, [executeAutomation]);
 
   // Moteur d'automatisations : déclencheur au démarrage d'Aether (une fois HA connecté).
   useEffect(() => {
@@ -2160,18 +2079,40 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [haStatus, executeAutomation]);
 
-  // Synchronise les entités, groupes et scènes vers la fenêtre overlay de la Palette de commandes.
+  // Synchronise les entités, groupes et scènes vers la fenêtre overlay de la Palette de commandes
+  // avec debounce léger lors des rafales WebSocket.
   useEffect(() => {
     if (!isTauriRuntime()) {
       return;
     }
-    void updatePaletteSnapshot({
-      entities,
-      groups: portableConfig.groups,
-      scenes: portableConfig.scenes,
-      haStatus,
-    }).catch(() => {});
-  }, [entities, portableConfig.groups, portableConfig.scenes, haStatus]);
+    let timer: number | null = null;
+    const syncSnapshot = () => {
+      void updatePaletteSnapshot({
+        entities: entityStore.getSnapshot(),
+        groups: portableConfig.groups,
+        scenes: portableConfig.scenes,
+        haStatus,
+      }).catch(() => {});
+    };
+
+    syncSnapshot();
+    const unsubscribe = entityStore.subscribeAll(() => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      timer = window.setTimeout(() => {
+        timer = null;
+        syncSnapshot();
+      }, 150);
+    });
+
+    return () => {
+      unsubscribe();
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [portableConfig.groups, portableConfig.scenes, haStatus]);
 
   // Exécute les actions envoyées par la Palette de commandes globale (Alt+Espace).
   useEffect(() => {
@@ -2186,7 +2127,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const cfg = portableConfigRef.current;
 
       if (payload.kind === "entity_toggle" && payload.targetId) {
-        const ent = entitiesRef.current[payload.targetId];
+        const ent = entityStore.getEntity(payload.targetId);
         if (ent) {
           void toggleEntity(ent);
         } else {
@@ -2334,10 +2275,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<AppContextValue>(
     () => ({
-      activePage,
-      setActivePage,
-      searchQuery,
-      setSearchQuery,
       appVersion,
       updateState,
       checkForUpdates,
@@ -2347,7 +2284,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       haVersion,
       haError,
       haCredentialsStatus,
-      entities,
       areas,
       entityAreaMap,
       connectHa,
@@ -2392,13 +2328,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       portableConfig,
       setPortableConfig,
       refreshPortableConfig,
-      toasts,
-      pushToast,
-      dismissToast,
     }),
     [
-      activePage,
-      searchQuery,
       appVersion,
       updateState,
       checkForUpdates,
@@ -2408,7 +2339,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       haVersion,
       haError,
       haCredentialsStatus,
-      entities,
       areas,
       entityAreaMap,
       connectHa,
@@ -2452,13 +2382,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
       resetAppearance,
       portableConfig,
       refreshPortableConfig,
-      toasts,
-      pushToast,
-      dismissToast,
     ],
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+}
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  return (
+    <UiProvider>
+      <AppProviderInner>{children}</AppProviderInner>
+    </UiProvider>
+  );
 }
 
 export function useAppStore(): AppContextValue {

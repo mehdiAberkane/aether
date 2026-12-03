@@ -13,7 +13,7 @@ import {
   Sun,
   Trash2,
 } from "lucide-react";
-import { useAppStore } from "../../stores/appStore";
+import { useEntitiesMap } from "../../stores/entityStore";
 import type { Scene, SceneAction } from "../../types/config";
 import { captureSceneActionsFromEntities } from "../../utils/automationEngine";
 import {
@@ -72,7 +72,7 @@ export function SceneEditorModal({
   onClose,
   onSave,
 }: SceneEditorModalProps) {
-  const { entities } = useAppStore();
+  const entities = useEntitiesMap();
 
   const [name, setName] = useState("");
   const [icon, setIcon] = useState("sparkles");
