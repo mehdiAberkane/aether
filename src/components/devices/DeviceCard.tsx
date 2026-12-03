@@ -4,6 +4,8 @@ import {
   Battery,
   DoorOpen,
   Droplets,
+  Eye,
+  EyeOff,
   Fan,
   Lightbulb,
   Music,
@@ -39,6 +41,7 @@ interface DeviceCardProps {
   entity: HaEntity;
   areaName?: string;
   isFavorite: boolean;
+  isHidden?: boolean;
   onOpenLightControl: (entity: HaEntity) => void;
 }
 
@@ -73,10 +76,17 @@ export function DeviceCard({
   entity,
   areaName,
   isFavorite,
+  isHidden = false,
   onOpenLightControl,
 }: DeviceCardProps) {
-  const { toggleEntity, setLightState, toggleFavorite, callService } =
-    useAppStore();
+  const {
+    toggleEntity,
+    setLightState,
+    toggleFavorite,
+    hideEntity,
+    unhideEntity,
+    callService,
+  } = useAppStore();
 
   const domain = getEntityDomain(entity.entity_id);
   const unavailable = isEntityUnavailable(entity);
@@ -177,11 +187,13 @@ export function DeviceCard({
   return (
     <article
       className={`group relative flex flex-col justify-between gap-3 rounded-2xl border p-4 transition-colors ${
-        unavailable
-          ? "border-slate-800/70 bg-slate-950/45 opacity-65"
-          : active
-            ? "border-sky-500/35 bg-slate-900/90 shadow-md shadow-sky-950/30"
-            : "border-slate-800/90 bg-slate-900/65 hover:border-slate-700/90"
+        isHidden
+          ? "border-dashed border-slate-700/80 bg-slate-950/60 opacity-80"
+          : unavailable
+            ? "border-slate-800/70 bg-slate-950/45 opacity-65"
+            : active
+              ? "border-sky-500/35 bg-slate-900/90 shadow-md shadow-sky-950/30"
+              : "border-slate-800/90 bg-slate-900/65 hover:border-slate-700/90"
       }`}
       style={
         lightRgbHex
@@ -239,6 +251,34 @@ export function DeviceCard({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() =>
+              void (isHidden
+                ? unhideEntity(entity.entity_id)
+                : hideEntity(entity.entity_id))
+            }
+            title={
+              isHidden ? "Réafficher cet appareil" : "Masquer cet appareil"
+            }
+            aria-label={
+              isHidden
+                ? `Réafficher ${name}`
+                : `Masquer ${name}`
+            }
+            className={`rounded-lg p-1.5 transition-colors cursor-pointer ${
+              isHidden
+                ? "text-sky-400 hover:bg-sky-500/15"
+                : "text-slate-600 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:bg-slate-800 hover:text-slate-300"
+            }`}
+          >
+            {isHidden ? (
+              <Eye className="h-3.5 w-3.5" />
+            ) : (
+              <EyeOff className="h-3.5 w-3.5" />
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => void toggleFavorite(entity.entity_id)}

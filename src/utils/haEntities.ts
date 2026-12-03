@@ -83,6 +83,28 @@ export function getEntityDomain(entityId: string): string {
   return idx === -1 ? entityId : entityId.slice(0, idx);
 }
 
+export const SYSTEM_ENTITY_DOMAINS = new Set<string>([
+  "sun",
+  "zone",
+  "person",
+  "weather",
+  "conversation",
+  "tts",
+  "stt",
+  "todo",
+  "calendar",
+  "update",
+  "event",
+  "persistent_notification",
+  "device_tracker",
+  "script",
+  "automation",
+]);
+
+export function isSystemEntity(entityId: string): boolean {
+  return SYSTEM_ENTITY_DOMAINS.has(getEntityDomain(entityId));
+}
+
 export function getEntityCategory(entityId: string): Exclude<EntityCategory, "all"> {
   const domain = getEntityDomain(entityId);
   if (domain === "light") return "lights";

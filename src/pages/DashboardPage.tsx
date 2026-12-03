@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import {
   ArrowRight,
   Cpu,
+  Eye,
+  EyeOff,
   Home,
   Layers,
   LayoutGrid,
@@ -28,6 +30,7 @@ import {
   getEntityName,
   isEntityActive,
   isEntityUnavailable,
+  isSystemEntity,
   type EntityCategory,
 } from "../utils/haEntities";
 
@@ -36,6 +39,7 @@ export function DashboardPage() {
     setActivePage,
     portableConfig,
     runScene,
+    unhideAllEntities,
     haStatus,
     haVersion,
     entities,
@@ -47,6 +51,8 @@ export function DashboardPage() {
   const [guideOpen, setGuideOpen] = useState(false);
   const [category, setCategory] = useState<EntityCategory>("all");
   const [onlyActive, setOnlyActive] = useState(false);
+  const [showSystemEntities, setShowSystemEntities] = useState(false);
+  const [showHiddenEntities, setShowHiddenEntities] = useState(false);
   const [selectedAreaId, setSelectedAreaId] = useState<string>("all");
   const [groupByArea, setGroupByArea] = useState(false);
   const [activeLightId, setActiveLightId] = useState<string | null>(null);
@@ -56,14 +62,49 @@ export function DashboardPage() {
     () => new Set(portableConfig.favorites),
     [portableConfig.favorites],
   );
+  const hiddenSet = useMemo(
+    () => new Set(portableConfig.hiddenEntities ?? []),
+    [portableConfig.hiddenEntities],
+  );
   const areaList = useMemo(
     () => Object.values(areas).sort((a, b) => a.name.localeCompare(b.name)),
     [areas],
   );
 
+  const systemEntityCount = useMemo(
+    () =>
+      entityList.filter(
+        (e) => !hiddenSet.has(e.entity_id) && isSystemEntity(e.entity_id),
+      ).length,
+    [entityList, hiddenSet],
+  );
+
+  const hiddenEntityCount = useMemo(
+    () => entityList.filter((e) => hiddenSet.has(e.entity_id)).length,
+    [entityList, hiddenSet],
+  );
+
+  const visibleEntities = useMemo(
+    () =>
+      entityList.filter((e) => {
+        const hidden = hiddenSet.has(e.entity_id);
+        if (showHiddenEntities) {
+          return hidden;
+        }
+        if (hidden) {
+          return false;
+        }
+        if (!showSystemEntities && isSystemEntity(e.entity_id)) {
+          return false;
+        }
+        return true;
+      }),
+    [entityList, hiddenSet, showHiddenEntities, showSystemEntities],
+  );
+
   const categoryCounts = useMemo(() => {
     const counts: Record<EntityCategory, number> = {
-      all: entityList.length,
+      all: visibleEntities.length,
       lights: 0,
       switches: 0,
       sensors: 0,
@@ -71,23 +112,23 @@ export function DashboardPage() {
       climate: 0,
       other: 0,
     };
-    for (const entity of entityList) {
+    for (const entity of visibleEntities) {
       counts[getEntityCategory(entity.entity_id)] += 1;
     }
     return counts;
-  }, [entityList]);
+  }, [visibleEntities]);
 
   const totalActiveCount = useMemo(
     () =>
-      entityList.filter((e) => !isEntityUnavailable(e) && isEntityActive(e))
+      visibleEntities.filter((e) => !isEntityUnavailable(e) && isEntityActive(e))
         .length,
-    [entityList],
+    [visibleEntities],
   );
 
   const filteredEntities = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
-    return entityList
+    return visibleEntities
       .filter((entity) => {
         if (category !== "all" && getEntityCategory(entity.entity_id) !== category) {
           return false;
@@ -127,7 +168,7 @@ export function DashboardPage() {
         return getEntityName(a).localeCompare(getEntityName(b));
       });
   }, [
-    entityList,
+    visibleEntities,
     category,
     onlyActive,
     selectedAreaId,
@@ -139,6 +180,7 @@ export function DashboardPage() {
   const favoriteEntities = useMemo(
     () =>
       portableConfig.favorites
+        .filter((id) => !hiddenSet.has(id))
         .map((id) => entities[id])
         .filter((e): e is HaEntity => Boolean(e))
         .filter((e) => {
@@ -149,7 +191,7 @@ export function DashboardPage() {
             e.entity_id.toLowerCase().includes(q)
           );
         }),
-    [portableConfig.favorites, entities, searchQuery],
+    [portableConfig.favorites, hiddenSet, entities, searchQuery],
   );
 
   const groupedByArea = useMemo(() => {
@@ -177,8 +219,8 @@ export function DashboardPage() {
 
   const summaryCards = [
     {
-      label: "Entités synchronisées",
-      value: entityList.length,
+      label: "Entités visibles",
+      value: visibleEntities.length,
       icon: Cpu,
       accent: "text-sky-400 bg-sky-500/10 border-sky-500/20",
     },
@@ -214,6 +256,7 @@ export function DashboardPage() {
               entity={entity}
               areaName={areaName}
               isFavorite={favoriteSet.has(entity.entity_id)}
+              isHidden={hiddenSet.has(entity.entity_id)}
               onOpenLightControl={(e) => setActiveLightId(e.entity_id)}
             />
           );
@@ -416,6 +459,62 @@ export function DashboardPage() {
                     <span>{onlyActive ? "Allumés uniquement" : "Tous les états"}</span>
                   </button>
 
+                  {!showHiddenEntities && (
+                    <button
+                      type="button"
+                      onClick={() => setShowSystemEntities((v) => !v)}
+                      title="Afficher ou masquer les entités internes Home Assistant (sun, zone, person, weather, update...)"
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                        showSystemEntities
+                          ? "border-violet-400/50 bg-violet-500/15 text-violet-200"
+                          : "border-slate-700/80 bg-slate-900/80 text-slate-300 hover:border-slate-600"
+                      }`}
+                    >
+                      <Cpu className="h-3.5 w-3.5" />
+                      <span>Entités système</span>
+                      {systemEntityCount > 0 && (
+                        <span
+                          className={`rounded-full px-1.5 text-[10px] ${
+                            showSystemEntities
+                              ? "bg-violet-400/20 text-violet-100"
+                              : "bg-slate-950/70 text-slate-400"
+                          }`}
+                        >
+                          {systemEntityCount}
+                        </span>
+                      )}
+                    </button>
+                  )}
+
+                  {(hiddenEntityCount > 0 || showHiddenEntities) && (
+                    <button
+                      type="button"
+                      onClick={() => setShowHiddenEntities((v) => !v)}
+                      title="Voir les appareils masqués manuellement pour les réafficher"
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                        showHiddenEntities
+                          ? "border-sky-400/50 bg-sky-500/15 text-sky-200"
+                          : "border-slate-700/80 bg-slate-900/80 text-slate-300 hover:border-slate-600"
+                      }`}
+                    >
+                      {showHiddenEntities ? (
+                        <Eye className="h-3.5 w-3.5" />
+                      ) : (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      )}
+                      <span>Masqués</span>
+                      <span
+                        className={`rounded-full px-1.5 text-[10px] ${
+                          showHiddenEntities
+                            ? "bg-sky-400/20 text-sky-100"
+                            : "bg-slate-950/70 text-slate-400"
+                        }`}
+                      >
+                        {hiddenEntityCount}
+                      </span>
+                    </button>
+                  )}
+
                   {areaList.length > 0 && (
                     <>
                       <select
@@ -450,20 +549,60 @@ export function DashboardPage() {
                 </div>
               </div>
 
+              {showHiddenEntities && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-3 py-2 text-xs text-sky-100">
+                  <span className="flex items-center gap-2">
+                    <EyeOff className="h-3.5 w-3.5 text-sky-300" />
+                    <span>
+                      Affichage des appareils masqués ({hiddenEntityCount}). Cliquez sur
+                      l&apos;icône œil d&apos;une carte pour la réafficher.
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {hiddenSet.size > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void unhideAllEntities();
+                          setShowHiddenEntities(false);
+                        }}
+                        className="rounded-lg border border-sky-400/40 bg-sky-500/20 px-2.5 py-1 text-xs font-medium text-sky-100 transition-colors hover:bg-sky-500/30 cursor-pointer"
+                      >
+                        Tout réafficher
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowHiddenEntities(false)}
+                      className="text-sky-300 hover:text-sky-200 cursor-pointer"
+                    >
+                      Retour aux appareils
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-center justify-between text-xs text-slate-400">
                 <span>
                   {filteredEntities.length} appareil(s) affiché(s)
+                  {!showHiddenEntities && !showSystemEntities && systemEntityCount > 0
+                    ? ` · ${systemEntityCount} entité(s) système filtrée(s)`
+                    : ""}
                   {haVersion ? ` · Home Assistant v${haVersion}` : ""}
                 </span>
                 {(category !== "all" ||
                   onlyActive ||
-                  selectedAreaId !== "all") && (
+                  selectedAreaId !== "all" ||
+                  showSystemEntities ||
+                  showHiddenEntities) && (
                   <button
                     type="button"
                     onClick={() => {
                       setCategory("all");
                       setOnlyActive(false);
                       setSelectedAreaId("all");
+                      setShowSystemEntities(false);
+                      setShowHiddenEntities(false);
                     }}
                     className="text-sky-400 hover:text-sky-300 cursor-pointer"
                   >
