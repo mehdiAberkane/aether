@@ -23,6 +23,7 @@ pub const MAX_AUTOMATION_CONDITIONS: usize = 16;
 pub const MAX_AUTOMATION_ACTIONS: usize = 32;
 pub const MAX_SHORTCUTS: usize = 64;
 pub const MAX_PC_CONTEXT_RULES: usize = 64;
+pub const MAX_CIRCADIAN_ENTITIES: usize = 64;
 pub const MAX_DELAY_SECONDS: u32 = 3600;
 const CONFIG_FILE_NAME: &str = "portable-config.json";
 const DEFAULT_EXPORT_FILE_NAME: &str = "aether-config.json";
@@ -72,6 +73,8 @@ pub struct AetherPortableConfig {
     pub pc_context: PcContextConfig,
     #[serde(default)]
     pub appearance: AppearancePreferences,
+    #[serde(default)]
+    pub circadian: CircadianConfig,
 }
 
 impl Default for AetherPortableConfig {
@@ -88,6 +91,7 @@ impl Default for AetherPortableConfig {
             shortcuts: Vec::new(),
             pc_context: PcContextConfig::default(),
             appearance: AppearancePreferences::default(),
+            circadian: CircadianConfig::default(),
         }
     }
 }
@@ -292,6 +296,59 @@ impl Default for AppearancePreferences {
             font_family: default_font_family(),
             zoom_percent: default_zoom_percent(),
             wallpaper_darkness: default_wallpaper_darkness(),
+        }
+    }
+}
+
+fn default_min_kelvin() -> u16 {
+    2500
+}
+
+fn default_max_kelvin() -> u16 {
+    5200
+}
+
+fn default_min_brightness_percent() -> u8 {
+    35
+}
+
+fn default_max_brightness_percent() -> u8 {
+    100
+}
+
+fn default_manual_override_minutes() -> u16 {
+    60
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CircadianConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub entity_ids: Vec<String>,
+    #[serde(default = "default_min_kelvin")]
+    pub min_kelvin: u16,
+    #[serde(default = "default_max_kelvin")]
+    pub max_kelvin: u16,
+    #[serde(default = "default_min_brightness_percent")]
+    pub min_brightness_percent: u8,
+    #[serde(default = "default_max_brightness_percent")]
+    pub max_brightness_percent: u8,
+    #[serde(default = "default_manual_override_minutes")]
+    pub manual_override_minutes: u16,
+}
+
+impl Default for CircadianConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            entity_ids: Vec::new(),
+            min_kelvin: default_min_kelvin(),
+            max_kelvin: default_max_kelvin(),
+            min_brightness_percent: default_min_brightness_percent(),
+            max_brightness_percent: default_max_brightness_percent(),
+            manual_override_minutes: default_manual_override_minutes(),
         }
     }
 }
@@ -984,6 +1041,50 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
         ));
     }
 
+    let circ = &config.circadian;
+    if circ.entity_ids.len() > MAX_CIRCADIAN_ENTITIES {
+        return Err(format!(
+            "Trop de lampes circadiennes ({}, maximum autorisé : {MAX_CIRCADIAN_ENTITIES}).",
+            circ.entity_ids.len()
+        ));
+    }
+    let mut seen_circadian = HashSet::new();
+    for entity_id in &circ.entity_ids {
+        if !is_valid_entity_id(entity_id) {
+            return Err(format!("Entité circadienne invalide : '{entity_id}'."));
+        }
+        if !seen_circadian.insert(entity_id.as_str()) {
+            return Err(format!("Entité circadienne en doublon : '{entity_id}'."));
+        }
+    }
+    if !(1800..=4500).contains(&circ.min_kelvin) {
+        return Err(format!(
+            "Température circadienne minimale hors limites : {} K (attendu : 1800 à 4500).",
+            circ.min_kelvin
+        ));
+    }
+    if !(3500..=6500).contains(&circ.max_kelvin) || circ.min_kelvin >= circ.max_kelvin {
+        return Err(format!(
+            "Plage circadienne Kelvin invalide : {} K – {} K.",
+            circ.min_kelvin, circ.max_kelvin
+        ));
+    }
+    if !(5..=100).contains(&circ.min_brightness_percent)
+        || !(10..=100).contains(&circ.max_brightness_percent)
+        || circ.min_brightness_percent > circ.max_brightness_percent
+    {
+        return Err(format!(
+            "Plage de luminosité circadienne invalide : {} % – {} %.",
+            circ.min_brightness_percent, circ.max_brightness_percent
+        ));
+    }
+    if !(5..=480).contains(&circ.manual_override_minutes) {
+        return Err(format!(
+            "Durée de pause manuelle circadienne hors limites : {} min (attendu : 5 à 480).",
+            circ.manual_override_minutes
+        ));
+    }
+
     Ok(())
 }
 
@@ -1356,6 +1457,7 @@ mod tests {
                 }],
             },
             appearance: AppearancePreferences::default(),
+            circadian: CircadianConfig::default(),
         }
     }
 
@@ -1622,5 +1724,24 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_rejects_invalid_circadian_config() {
+        let mut cfg_kelvin = sample_config();
+        cfg_kelvin.circadian.min_kelvin = 4500;
+        cfg_kelvin.circadian.max_kelvin = 4000;
+        assert!(validate_portable_config(&cfg_kelvin).is_err());
+
+        let mut cfg_override = sample_config();
+        cfg_override.circadian.manual_override_minutes = 1;
+        assert!(validate_portable_config(&cfg_override).is_err());
+
+        let mut cfg_dup = sample_config();
+        cfg_dup.circadian.entity_ids = vec![
+            "light.bureau_govee".to_string(),
+            "light.bureau_govee".to_string(),
+        ];
+        assert!(validate_portable_config(&cfg_dup).is_err());
     }
 }

@@ -12,6 +12,7 @@ import {
   Zap,
 } from "lucide-react";
 import { AutomationEditorModal } from "../components/automations/AutomationEditorModal";
+import { CircadianCard } from "../components/automations/CircadianCard";
 import { DryRunSimulatorCard } from "../components/automations/DryRunSimulatorCard";
 import {
   SceneEditorModal,
@@ -358,6 +359,8 @@ export function AutomationsPage() {
             </div>
           )}
         </Card>
+
+        <CircadianCard />
 
         <DryRunSimulatorCard />
       </div>

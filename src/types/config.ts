@@ -105,6 +105,16 @@ export interface SystemPreferences {
   minimizeToTray: boolean;
 }
 
+export interface CircadianConfig {
+  enabled: boolean;
+  entityIds: string[];
+  minKelvin: number;
+  maxKelvin: number;
+  minBrightnessPercent: number;
+  maxBrightnessPercent: number;
+  manualOverrideMinutes: number;
+}
+
 export interface AetherPortableConfig {
   schemaVersion: number;
   homeAssistantUrl?: string | null;
@@ -117,6 +127,7 @@ export interface AetherPortableConfig {
   shortcuts: ShortcutBinding[];
   pcContext?: PcContextConfig;
   appearance?: AppearancePreferences;
+  circadian?: CircadianConfig;
 }
 
 export interface ConfigSummary {
