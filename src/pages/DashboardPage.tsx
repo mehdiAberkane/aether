@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { getSceneIconComponent } from "../components/automations/SceneEditorModal";
 import { EnergyCockpitCard } from "../components/dashboard/EnergyCockpitCard";
+import { FocusPomodoroCard } from "../components/dashboard/FocusPomodoroCard";
 import { DeviceCard } from "../components/devices/DeviceCard";
 import { LightControlModal } from "../components/devices/LightControlModal";
 import { GroupCard } from "../components/groups/GroupCard";
@@ -350,6 +351,8 @@ export function DashboardPage() {
       ) : (
         <>
           <EnergyCockpitCard />
+
+          <FocusPomodoroCard />
 
           {portableConfig.groups.length > 0 && (
             <section className="flex flex-col gap-3">
