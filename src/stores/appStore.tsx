@@ -90,6 +90,18 @@ import {
   resolveEnergyConfig,
   type ForgottenDeviceAlert,
 } from "../utils/energyEngine";
+import {
+  BREAK_AMBIANCE_LIGHT,
+  BREATHING_SIGNAL_STEPS,
+  FOCUS_AMBIANCE_LIGHT,
+  INDICATOR_BREAK_LIGHT,
+  INDICATOR_BUSY_LIGHT,
+  INITIAL_FOCUS_SESSION,
+  advanceFocusPhase,
+  getFocusPreset,
+  type FocusPresetId,
+  type FocusSessionState,
+} from "../utils/focusTimer";
 import { getEntityDomain, isEntityActive } from "../utils/haEntities";
 import {
   applyMockHaService,
@@ -192,6 +204,17 @@ interface AppContextValue {
   forgottenAlerts: ForgottenDeviceAlert[];
   updateEnergyConfig: (patch: Partial<EnergyConfig>) => Promise<void>;
   toggleVitalEntity: (entityId: string) => Promise<void>;
+  focusSession: FocusSessionState;
+  selectFocusPreset: (presetId: FocusPresetId) => void;
+  updateFocusLights: (
+    targetLightIds: string[],
+    indicatorLightId: string | null,
+  ) => void;
+  startFocusSession: () => void;
+  pauseFocusSession: () => void;
+  resumeFocusSession: () => void;
+  stopFocusSession: () => void;
+  skipFocusPhase: () => void;
   portableConfig: AetherPortableConfig;
   setPortableConfig: (config: AetherPortableConfig) => void;
   refreshPortableConfig: () => Promise<void>;
@@ -233,6 +256,11 @@ function AppProviderInner({ children }: { children: ReactNode }) {
   const [wallpaperDataUrl, setWallpaperDataUrl] = useState<string | null>(null);
   const [circadianPauses, setCircadianPauses] = useState<Record<string, number>>({});
   const [forgottenAlerts, setForgottenAlerts] = useState<ForgottenDeviceAlert[]>([]);
+  const [focusSession, setFocusSession] = useState<FocusSessionState>(
+    INITIAL_FOCUS_SESSION,
+  );
+  const focusSessionRef = useRef<FocusSessionState>(INITIAL_FOCUS_SESSION);
+  const focusPulseTimersRef = useRef<number[]>([]);
   const circadianPausesRef = useRef<Record<string, number>>({});
   const lastCircadianWriteAtRef = useRef<Record<string, number>>({});
   const lastCircadianTargetRef = useRef<
@@ -265,6 +293,10 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     portableConfigRef.current = portableConfig;
     applyAppearanceToDocument(resolveAppearance(portableConfig.appearance));
   }, [portableConfig]);
+
+  useEffect(() => {
+    focusSessionRef.current = focusSession;
+  }, [focusSession]);
 
   const dismissUpdateBanner = useCallback(() => {
     setUpdateState((prev) => ({ ...prev, bannerDismissed: true }));
@@ -824,6 +856,176 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     },
     [updateEnergyConfig, pushToast],
   );
+
+  const clearFocusPulseTimers = useCallback(() => {
+    for (const timer of focusPulseTimersRef.current) {
+      window.clearTimeout(timer);
+    }
+    focusPulseTimersRef.current = [];
+  }, []);
+
+  const applyFocusPhaseLighting = useCallback(
+    (
+      phase: "focus" | "break",
+      targetLightIds: string[],
+      indicatorLightId: string | null,
+      withBreathingSignal: boolean,
+    ) => {
+      clearFocusPulseTimers();
+
+      const applyFinalAmbiance = () => {
+        const profile =
+          phase === "focus" ? FOCUS_AMBIANCE_LIGHT : BREAK_AMBIANCE_LIGHT;
+        for (const id of targetLightIds) {
+          void callService("light", "turn_on", {
+            entity_id: id,
+            brightness: profile.brightness,
+            ...(profile.colorTempKelvin !== undefined
+              ? { color_temp_kelvin: profile.colorTempKelvin }
+              : {}),
+            transition: 2,
+          }).catch(() => {});
+        }
+        if (indicatorLightId) {
+          const ind =
+            phase === "focus" ? INDICATOR_BUSY_LIGHT : INDICATOR_BREAK_LIGHT;
+          void callService("light", "turn_on", {
+            entity_id: indicatorLightId,
+            brightness: ind.brightness,
+            ...(ind.rgbColor ? { rgb_color: ind.rgbColor } : {}),
+            transition: 1,
+          }).catch(() => {});
+        }
+      };
+
+      if (!withBreathingSignal || (targetLightIds.length === 0 && !indicatorLightId)) {
+        applyFinalAmbiance();
+        return;
+      }
+
+      const pulseIds = Array.from(
+        new Set([
+          ...targetLightIds,
+          ...(indicatorLightId ? [indicatorLightId] : []),
+        ]),
+      );
+
+      for (const step of BREATHING_SIGNAL_STEPS) {
+        const timer = window.setTimeout(() => {
+          for (const id of pulseIds) {
+            void callService("light", "turn_on", {
+              entity_id: id,
+              rgb_color: step.rgbColor,
+              brightness: step.brightness,
+              transition: 1,
+            }).catch(() => {});
+          }
+        }, step.delayMs);
+        focusPulseTimersRef.current.push(timer);
+      }
+
+      const finalTimer = window.setTimeout(() => {
+        applyFinalAmbiance();
+      }, 2800);
+      focusPulseTimersRef.current.push(finalTimer);
+    },
+    [callService, clearFocusPulseTimers],
+  );
+
+  const selectFocusPreset = useCallback((presetId: FocusPresetId) => {
+    const preset = getFocusPreset(presetId);
+    setFocusSession((prev) => ({
+      ...prev,
+      presetId: preset.id,
+      focusMinutes: preset.focusMinutes,
+      breakMinutes: preset.breakMinutes,
+      remainingSeconds:
+        prev.phase === "idle" ? preset.focusMinutes * 60 : prev.remainingSeconds,
+    }));
+  }, []);
+
+  const updateFocusLights = useCallback(
+    (targetLightIds: string[], indicatorLightId: string | null) => {
+      setFocusSession((prev) => ({
+        ...prev,
+        targetLightIds,
+        indicatorLightId,
+      }));
+    },
+    [],
+  );
+
+  const startFocusSession = useCallback(() => {
+    const cur = focusSessionRef.current;
+    const next: FocusSessionState = {
+      ...cur,
+      phase: "focus",
+      paused: false,
+      remainingSeconds: cur.focusMinutes * 60,
+    };
+    setFocusSession(next);
+    applyFocusPhaseLighting(
+      "focus",
+      next.targetLightIds,
+      next.indicatorLightId,
+      false,
+    );
+    pushToast({
+      severity: "success",
+      title: `Session Focus démarrée (${next.focusMinutes} min)`,
+      description:
+        next.targetLightIds.length > 0 || next.indicatorLightId
+          ? "Ambiance lumineuse de concentration appliquée."
+          : "Sélectionnez des lampes pour coupler l'éclairage au minuteur.",
+    });
+  }, [applyFocusPhaseLighting, pushToast]);
+
+  const pauseFocusSession = useCallback(() => {
+    setFocusSession((prev) =>
+      prev.phase === "idle" ? prev : { ...prev, paused: true },
+    );
+  }, []);
+
+  const resumeFocusSession = useCallback(() => {
+    setFocusSession((prev) =>
+      prev.phase === "idle" ? prev : { ...prev, paused: false },
+    );
+  }, []);
+
+  const stopFocusSession = useCallback(() => {
+    clearFocusPulseTimers();
+    setFocusSession((prev) => ({
+      ...prev,
+      phase: "idle",
+      paused: false,
+      remainingSeconds: prev.focusMinutes * 60,
+    }));
+  }, [clearFocusPulseTimers]);
+
+  const skipFocusPhase = useCallback(() => {
+    const cur = focusSessionRef.current;
+    if (cur.phase === "idle") return;
+    const next = advanceFocusPhase(cur);
+    setFocusSession(next);
+    const nextPhase = next.phase === "break" ? "break" : "focus";
+    applyFocusPhaseLighting(
+      nextPhase,
+      next.targetLightIds,
+      next.indicatorLightId,
+      nextPhase === "break",
+    );
+    pushToast({
+      severity: "info",
+      title:
+        nextPhase === "break"
+          ? `Pause méritée (${next.breakMinutes} min)`
+          : `Nouveau cycle Focus (${next.focusMinutes} min)`,
+      description:
+        nextPhase === "break"
+          ? "Respiration lumineuse douce puis ambiance chaude de pause."
+          : "Ambiance neutre de concentration réactivée.",
+    });
+  }, [applyFocusPhaseLighting, pushToast]);
 
   const setLightState = useCallback(
     async (entityId: string, update: LightStateUpdate) => {
@@ -2504,6 +2706,52 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer);
   }, [pcContext.sessionLocked, callService, pushToast]);
 
+  // Tick seconde par seconde du minuteur Focus / Pomodoro Domotique.
+  useEffect(() => {
+    if (focusSession.phase === "idle" || focusSession.paused) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const cur = focusSessionRef.current;
+      if (cur.phase === "idle" || cur.paused) return;
+      if (cur.remainingSeconds > 1) {
+        setFocusSession((prev) => ({
+          ...prev,
+          remainingSeconds: Math.max(0, prev.remainingSeconds - 1),
+        }));
+      } else {
+        const next = advanceFocusPhase(cur);
+        setFocusSession(next);
+        const nextPhase = next.phase === "break" ? "break" : "focus";
+        applyFocusPhaseLighting(
+          nextPhase,
+          next.targetLightIds,
+          next.indicatorLightId,
+          nextPhase === "break",
+        );
+        pushToast({
+          severity: "success",
+          title:
+            nextPhase === "break"
+              ? `Session Focus terminée ! Pause de ${next.breakMinutes} min`
+              : `Pause terminée — reprise Focus (${next.focusMinutes} min)`,
+          description:
+            nextPhase === "break"
+              ? "Signal lumineux ambré/émeraude puis bascule vers l'ambiance chaude."
+              : "Retour à l'éclairage de concentration.",
+          durationMs: 6500,
+        });
+      }
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [
+    focusSession.phase,
+    focusSession.paused,
+    applyFocusPhaseLighting,
+    pushToast,
+  ]);
+
   // Moteur d'automatisations : déclencheur au démarrage d'Aether (une fois HA connecté).
   useEffect(() => {
     if (haStatus !== "connected" || appStartTriggeredRef.current) {
@@ -2773,6 +3021,14 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       forgottenAlerts,
       updateEnergyConfig,
       toggleVitalEntity,
+      focusSession,
+      selectFocusPreset,
+      updateFocusLights,
+      startFocusSession,
+      pauseFocusSession,
+      resumeFocusSession,
+      stopFocusSession,
+      skipFocusPhase,
       portableConfig,
       setPortableConfig,
       refreshPortableConfig,
@@ -2838,6 +3094,14 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       forgottenAlerts,
       updateEnergyConfig,
       toggleVitalEntity,
+      focusSession,
+      selectFocusPreset,
+      updateFocusLights,
+      startFocusSession,
+      pauseFocusSession,
+      resumeFocusSession,
+      stopFocusSession,
+      skipFocusPhase,
       portableConfig,
       refreshPortableConfig,
     ],

@@ -1,8 +1,9 @@
 import { useEffect, useRef } from "react";
-import { Search, X } from "lucide-react";
+import { Search, Timer, X } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
 import { useUiStore } from "../../stores/uiStore";
 import type { HaConnectionStatus, NavPageId } from "../../types/navigation";
+import { formatCountdown } from "../../utils/focusTimer";
 import { StatusBadge, type BadgeTone } from "../ui/StatusBadge";
 
 const PAGE_TITLES: Record<NavPageId, { title: string; subtitle: string }> = {
@@ -40,7 +41,7 @@ const STATUS_META: Record<
 export function TopBar() {
   const { activePage, setActivePage, searchQuery, setSearchQuery } =
     useUiStore();
-  const { haStatus } = useAppStore();
+  const { haStatus, focusSession } = useAppStore();
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -71,6 +72,25 @@ export function TopBar() {
       </div>
 
       <div className="flex shrink-0 items-center gap-3">
+        {focusSession.phase !== "idle" && (
+          <button
+            type="button"
+            onClick={() => setActivePage("dashboard")}
+            title="Voir le minuteur Focus / Pomodoro"
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-xs font-semibold transition-colors cursor-pointer ${
+              focusSession.phase === "break"
+                ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                : "border-sky-400/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25"
+            }`}
+          >
+            <Timer className="h-3.5 w-3.5" />
+            <span>
+              {focusSession.phase === "break" ? "Pause" : "Focus"}{" "}
+              {formatCountdown(focusSession.remainingSeconds)}
+            </span>
+          </button>
+        )}
+
         <div className="relative w-64 max-w-[32vw]">
           <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-500" />
           <input
