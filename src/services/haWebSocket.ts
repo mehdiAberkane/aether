@@ -76,6 +76,12 @@ export class HaWebSocketClient {
     this.openSocket();
   }
 
+  public async ping(): Promise<number> {
+    const start = performance.now();
+    await this.sendCommand("ping");
+    return Math.max(1, Math.round(performance.now() - start));
+  }
+
   public disconnect(): void {
     this.disposed = true;
     this.clearReconnectTimer();
@@ -165,6 +171,14 @@ export class HaWebSocketClient {
         "disconnected",
         "Jeton d'accès refusé par Home Assistant. Vérifiez votre token dans Paramètres.",
       );
+      return;
+    }
+
+    if (msg.type === "pong" && typeof msg.id === "number") {
+      const entry = this.pending.get(msg.id);
+      if (!entry) return;
+      this.pending.delete(msg.id);
+      entry.resolve(true);
       return;
     }
 

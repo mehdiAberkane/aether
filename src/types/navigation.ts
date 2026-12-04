@@ -3,6 +3,7 @@ export type NavPageId =
   | "groups"
   | "automations"
   | "shortcuts"
+  | "watchtower"
   | "settings";
 
 export type HaConnectionStatus = "connected" | "reconnecting" | "disconnected";
