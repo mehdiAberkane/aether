@@ -2,6 +2,8 @@
   "name": "aether",
   "private": true,
   "version": "0.4.0",
+  "description": "Centre de contrôle domotique Windows natif connecté à Home Assistant",
+  "author": "Mehdi Aberkane",
   "type": "module",
   "scripts": {
     "dev": "vite",

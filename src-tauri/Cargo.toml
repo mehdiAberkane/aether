@@ -1,8 +1,9 @@
 [package]
 name = "aether"
 version = "0.4.0"
-description = "A Tauri App"
-authors = ["you"]
+description = "Centre de contrôle domotique Windows natif connecté à Home Assistant"
+authors = ["Mehdi Aberkane"]
+repository = "https://github.com/mehdiAberkane/aether"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html

@@ -44,6 +44,9 @@
     "targets": [
       "nsis"
     ],
+    "publisher": "Mehdi Aberkane",
+    "shortDescription": "Centre de contrôle domotique Windows natif connecté à Home Assistant",
+    "longDescription": "Aether est un centre de contrôle domotique desktop Windows connecté en temps réel à Home Assistant : pilotage multi-marques, scènes, automatisations, rythme circadien, cockpit énergie, Ambilight, mode Focus et Watchtower.",
     "createUpdaterArtifacts": true,
     "icon": [
       "icons/32x32.png",
