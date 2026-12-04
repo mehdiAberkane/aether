@@ -89,3 +89,5 @@ Pour vérifier l'intégrité d'un installeur téléchargé sous Windows :
 ```powershell
 Get-FileHash .\Aether_0.2.0_x64-setup.exe -Algorithm SHA256
 ```
+
+Chaque release joint également un **SBOM CycloneDX** (`Aether_x.y.z_sbom.cdx.json`) recensant les paquets npm, crates Rust et actions GitHub utilisés avec leurs versions exactes (généré par la CI via Syft, sans clé de signature).

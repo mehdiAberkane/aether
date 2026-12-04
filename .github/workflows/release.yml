@@ -6,6 +6,8 @@
 # - La clé privée vit uniquement dans l'environnement GitHub "release" (restreint aux tags v*.*.*).
 # - Tout le code tiers (npm, Vite, Cargo, build.rs, proc-macros) s'exécute SANS la clé ;
 #   seules les étapes de validation et de packaging/signature reçoivent les secrets.
+# - Le SBOM CycloneDX est généré par ci.yml sans clé de signature ; le job sbom
+#   le télécharge uniquement et le joint à la GitHub Release via gh.
 name: Release Windows
 
 on:
@@ -109,3 +111,29 @@ jobs:
             "$OUT_DIR/SHA256SUMS.txt" \
             --title "Aether $TAG_NAME" \
             --generate-notes
+
+  # Joint le SBOM CycloneDX produit par ci.yml (AET-37) une fois la release créée.
+  # Seuls actions/download-artifact et gh tournent avec contents: write (sans clé de signature).
+  sbom:
+    needs: [checks, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: aether-sbom.cdx.json
+          path: sbom
+
+      - name: Joindre le SBOM CycloneDX à la GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          file="Aether_${TAG#v}_sbom.cdx.json"
+          set -- sbom/*.json
+          [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "::error::SBOM introuvable dans l'artefact de la CI"; exit 1; }
+          cp "$1" "$file"
+          gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY" --clobber
