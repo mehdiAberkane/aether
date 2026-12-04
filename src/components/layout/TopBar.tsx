@@ -23,6 +23,10 @@ const PAGE_TITLES: Record<NavPageId, { title: string; subtitle: string }> = {
     title: "Raccourcis clavier",
     subtitle: "Déclenchez vos actions depuis n'importe où sous Windows",
   },
+  watchtower: {
+    title: "Aether Watchtower",
+    subtitle: "Santé du parc IoT, cybersécurité locale et journal d'audit",
+  },
   settings: {
     title: "Paramètres",
     subtitle: "Connexion Home Assistant, sauvegarde portable et préférences",

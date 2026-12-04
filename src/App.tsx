@@ -5,6 +5,7 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { GroupsPage } from "./pages/GroupsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { ShortcutsPage } from "./pages/ShortcutsPage";
+import { WatchtowerPage } from "./pages/WatchtowerPage";
 import { AppProvider } from "./stores/appStore";
 import { useUiStore } from "./stores/uiStore";
 import "./App.css";
@@ -21,6 +22,8 @@ function PageRouter() {
       return <AutomationsPage />;
     case "shortcuts":
       return <ShortcutsPage />;
+    case "watchtower":
+      return <WatchtowerPage />;
     case "settings":
       return <SettingsPage />;
   }

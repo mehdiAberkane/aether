@@ -3,6 +3,7 @@ import {
   Layers,
   LayoutDashboard,
   Settings,
+  ShieldCheck,
   Zap,
   type LucideIcon,
 } from "lucide-react";
@@ -44,6 +45,11 @@ export function Sidebar() {
       label: "Raccourcis",
       icon: Keyboard,
       count: portableConfig.shortcuts.length,
+    },
+    {
+      id: "watchtower",
+      label: "Watchtower",
+      icon: ShieldCheck,
     },
     {
       id: "settings",

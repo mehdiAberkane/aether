@@ -6,6 +6,7 @@ mod palette;
 mod pc_context;
 mod shortcuts;
 mod tray;
+mod watchtower;
 mod window_state;
 
 use tauri::{Manager, RunEvent};
@@ -69,6 +70,7 @@ pub fn run() {
             ambilight::get_ambilight_status,
             ambilight::start_ambilight,
             ambilight::stop_ambilight,
+            watchtower::probe_mqtt_anonymous,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

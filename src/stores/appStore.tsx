@@ -108,6 +108,13 @@ import {
   createMockHomeAssistantDataset,
 } from "../utils/mockHomeAssistant";
 import { isTauriRuntime } from "../utils/runtime";
+import {
+  appendActivityLog,
+  loadActivityLogFromStorage,
+  saveActivityLogToStorage,
+  type ActivityLogEntry,
+  type ActivityLogInput,
+} from "../utils/watchtower";
 import { entityStore } from "./entityStore";
 import { UiProvider, useUiActions } from "./uiStore";
 
@@ -215,6 +222,11 @@ interface AppContextValue {
   resumeFocusSession: () => void;
   stopFocusSession: () => void;
   skipFocusPhase: () => void;
+  wsLatencySamples: number[];
+  pingHaNow: () => Promise<number | null>;
+  activityLogs: ActivityLogEntry[];
+  recordActivity: (input: ActivityLogInput) => void;
+  clearActivityLogs: () => void;
   portableConfig: AetherPortableConfig;
   setPortableConfig: (config: AetherPortableConfig) => void;
   refreshPortableConfig: () => Promise<void>;
@@ -232,6 +244,10 @@ function AppProviderInner({ children }: { children: ReactNode }) {
   const [haStatus, setHaStatus] = useState<HaConnectionStatus>("disconnected");
   const [haVersion, setHaVersion] = useState<string | null>(null);
   const [haError, setHaError] = useState<string | null>(null);
+  const [wsLatencySamples, setWsLatencySamples] = useState<number[]>([]);
+  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>(() =>
+    loadActivityLogFromStorage(),
+  );
   const [mockMode, setMockMode] = useState(false);
   const mockModeRef = useRef(false);
   const [haCredentialsStatus, setHaCredentialsStatus] =
@@ -467,7 +483,56 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     }
     setHaStatus("disconnected");
     setHaError(null);
+    setWsLatencySamples([]);
   }, []);
+
+  const recordActivity = useCallback((input: ActivityLogInput) => {
+    setActivityLogs((prev) => {
+      const next = appendActivityLog(prev, input);
+      saveActivityLogToStorage(next);
+      return next;
+    });
+  }, []);
+
+  const clearActivityLogs = useCallback(() => {
+    setActivityLogs([]);
+    saveActivityLogToStorage([]);
+  }, []);
+
+  const pingHaNow = useCallback(async (): Promise<number | null> => {
+    if (mockModeRef.current) {
+      const simulatedMs = 7 + Math.floor(Math.random() * 8);
+      setWsLatencySamples((prev) => [...prev.slice(-11), simulatedMs]);
+      return simulatedMs;
+    }
+    const client = wsClientRef.current;
+    if (!client) {
+      return null;
+    }
+    try {
+      const rtt = await client.ping();
+      setWsLatencySamples((prev) => [...prev.slice(-11), rtt]);
+      return rtt;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (haStatus !== "connected") {
+      return;
+    }
+    const initialTimer = window.setTimeout(() => {
+      void pingHaNow();
+    }, 1500);
+    const interval = window.setInterval(() => {
+      void pingHaNow();
+    }, 20_000);
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(interval);
+    };
+  }, [haStatus, pingHaNow]);
 
   const enableMockMode = useCallback(() => {
     if (wsClientRef.current) {
@@ -637,6 +702,13 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       const currentlyActive = isEntityActive(entity);
       const energyCfg = resolveEnergyConfig(portableConfigRef.current.energy);
       if (currentlyActive && energyCfg.vitalEntityIds.includes(entity.entity_id)) {
+        recordActivity({
+          source: "energy",
+          action: "Coupure bloquée (prise vitale)",
+          target: entity.attributes.friendly_name ?? entity.entity_id,
+          details: entity.entity_id,
+          status: "blocked",
+        });
         pushToast({
           severity: "warning",
           title: "Prise vitale protégée",
@@ -656,13 +728,27 @@ function AppProviderInner({ children }: { children: ReactNode }) {
 
       try {
         await callService(domain, service, { entity_id: entity.entity_id });
-      } catch {
+        recordActivity({
+          source: "ui",
+          action: `${domain}.${service}`,
+          target: entity.attributes.friendly_name ?? entity.entity_id,
+          details: entity.entity_id,
+          status: "success",
+        });
+      } catch (err: unknown) {
+        recordActivity({
+          source: "ui",
+          action: `${domain}.${service}`,
+          target: entity.attributes.friendly_name ?? entity.entity_id,
+          details: String(err),
+          status: "error",
+        });
         if (previous) {
           entityStore.upsertEntity(previous);
         }
       }
     },
-    [callService, pushToast],
+    [callService, pushToast, recordActivity],
   );
 
   const pauseCircadianForEntities = useCallback(
@@ -970,6 +1056,15 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       next.indicatorLightId,
       false,
     );
+    recordActivity({
+      source: "focus",
+      action: `Démarrage Focus (${next.focusMinutes} min)`,
+      target:
+        next.targetLightIds.length > 0
+          ? `${next.targetLightIds.length} lampe(s)`
+          : "Minuteur seul",
+      status: "success",
+    });
     pushToast({
       severity: "success",
       title: `Session Focus démarrée (${next.focusMinutes} min)`,
@@ -978,7 +1073,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
           ? "Ambiance lumineuse de concentration appliquée."
           : "Sélectionnez des lampes pour coupler l'éclairage au minuteur.",
     });
-  }, [applyFocusPhaseLighting, pushToast]);
+  }, [applyFocusPhaseLighting, pushToast, recordActivity]);
 
   const pauseFocusSession = useCallback(() => {
     setFocusSession((prev) =>
@@ -1014,6 +1109,18 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       next.indicatorLightId,
       nextPhase === "break",
     );
+    recordActivity({
+      source: "focus",
+      action:
+        nextPhase === "break"
+          ? `Transition Pause (${next.breakMinutes} min)`
+          : `Transition Focus (${next.focusMinutes} min)`,
+      target:
+        next.targetLightIds.length > 0
+          ? `${next.targetLightIds.length} lampe(s)`
+          : "Minuteur seul",
+      status: "success",
+    });
     pushToast({
       severity: "info",
       title:
@@ -1025,7 +1132,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
           ? "Respiration lumineuse douce puis ambiance chaude de pause."
           : "Ambiance neutre de concentration réactivée.",
     });
-  }, [applyFocusPhaseLighting, pushToast]);
+  }, [applyFocusPhaseLighting, pushToast, recordActivity]);
 
   const setLightState = useCallback(
     async (entityId: string, update: LightStateUpdate) => {
@@ -1437,6 +1544,13 @@ function AppProviderInner({ children }: { children: ReactNode }) {
           return callService(domain, service, data);
         }),
       );
+      recordActivity({
+        source: "ui",
+        action: "Exécution scène",
+        target: scene.name,
+        details: `${scene.actions.length} action(s)`,
+        status: "success",
+      });
 
       pushToast({
         severity: "success",
@@ -1444,7 +1558,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
         description: `${scene.actions.length} appareil(s) mis à jour.`,
       });
     },
-    [callService, pushToast],
+    [callService, pushToast, recordActivity],
   );
 
   const saveScene = useCallback(
@@ -1603,6 +1717,12 @@ function AppProviderInner({ children }: { children: ReactNode }) {
         manual ? "Test manuel" : rule.trigger.kind,
         manual,
       );
+      recordActivity({
+        source: "automation",
+        action: manual ? "Test manuel automatisation" : `Déclencheur ${rule.trigger.kind}`,
+        target: rule.name,
+        status: "success",
+      });
       if (manual) {
         pushToast({
           severity: "success",
@@ -1610,7 +1730,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
         });
       }
     },
-    [executeAutomation, pushToast],
+    [executeAutomation, pushToast, recordActivity],
   );
 
   const saveAutomation = useCallback(
@@ -2166,6 +2286,12 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     void listen<TrayActionPayload>("aether:tray-action", (event) => {
       const payload = event.payload;
       const cfg = portableConfigRef.current;
+      recordActivity({
+        source: "tray",
+        action: payload.actionType,
+        target: payload.targetId,
+        status: "success",
+      });
 
       if (payload.actionType === "toggle_group") {
         const group = cfg.groups.find((g) => g.id === payload.targetId);
@@ -2217,7 +2343,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       active = false;
       unlisten?.();
     };
-  }, [callService]);
+  }, [callService, recordActivity]);
 
   useEffect(() => {
     if (!isTauriRuntime()) {
@@ -2231,6 +2357,13 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       (event) => {
         const payload = event.payload;
         const cfg = portableConfigRef.current;
+        recordActivity({
+          source: "shortcut",
+          action: payload.actionType,
+          target: payload.targetId ?? "Fenêtre Aether",
+          details: payload.accelerator,
+          status: "success",
+        });
 
         if (payload.actionType === "toggle_entity" && payload.targetId) {
           const ent = entityStore.getEntity(payload.targetId);
@@ -2281,7 +2414,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       active = false;
       unlisten?.();
     };
-  }, [callService, toggleEntity, toggleGroup]);
+  }, [callService, recordActivity, toggleEntity, toggleGroup]);
 
   useEffect(() => {
     if (!isTauriRuntime()) {
@@ -2447,6 +2580,12 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     void listen<PcContextEventPayload>("aether:pc-context-event", (event) => {
       const payload = event.payload;
       const cfg = portableConfigRef.current;
+      recordActivity({
+        source: "pc_context",
+        action: `Événement PC (${payload.event})`,
+        target: payload.snapshot.foregroundProcess ?? "Système Windows",
+        status: "success",
+      });
 
       // Déclenche aussi les règles d'automatisation de type `pc_event`.
       for (const autoRule of cfg.automations) {
@@ -2536,7 +2675,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       unlistenSnapshot?.();
       unlistenEvent?.();
     };
-  }, [callService, executeAutomation, pushPcActivity]);
+  }, [callService, executeAutomation, pushPcActivity, recordActivity]);
 
   // Moteur d'automatisations : déclencheur horaire (HH:MM, vérifié toutes les 15 s).
   useEffect(() => {
@@ -2811,6 +2950,12 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     void listen<PaletteExecutePayload>("aether:palette-execute", (event) => {
       const payload = event.payload;
       const cfg = portableConfigRef.current;
+      recordActivity({
+        source: "palette",
+        action: payload.kind,
+        target: payload.targetId ?? "Commande palette",
+        status: "success",
+      });
 
       if (payload.kind === "entity_toggle" && payload.targetId) {
         const ent = entityStore.getEntity(payload.targetId);
@@ -2903,7 +3048,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       active = false;
       unlisten?.();
     };
-  }, [callService, setGroupLightState, setLightState, toggleEntity, toggleGroup]);
+  }, [callService, recordActivity, setGroupLightState, setLightState, toggleEntity, toggleGroup]);
 
   useEffect(() => {
     void refreshPortableConfig();
@@ -3029,6 +3174,11 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       resumeFocusSession,
       stopFocusSession,
       skipFocusPhase,
+      wsLatencySamples,
+      pingHaNow,
+      activityLogs,
+      recordActivity,
+      clearActivityLogs,
       portableConfig,
       setPortableConfig,
       refreshPortableConfig,
@@ -3102,6 +3252,11 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       resumeFocusSession,
       stopFocusSession,
       skipFocusPhase,
+      wsLatencySamples,
+      pingHaNow,
+      activityLogs,
+      recordActivity,
+      clearActivityLogs,
       portableConfig,
       refreshPortableConfig,
     ],
