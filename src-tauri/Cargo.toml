@@ -1,6 +1,6 @@
 [package]
 name = "aether"
-version = "0.4.0"
+version = "0.5.0"
 description = "Centre de contrôle domotique Windows natif connecté à Home Assistant"
 authors = ["Mehdi Aberkane"]
 repository = "https://github.com/mehdiAberkane/aether"
