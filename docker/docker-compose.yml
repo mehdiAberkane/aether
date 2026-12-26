@@ -1,7 +1,7 @@
 services:
   homeassistant:
     container_name: aether-homeassistant
-    image: ghcr.io/home-assistant/home-assistant:2026.12.2
+    image: ghcr.io/home-assistant/home-assistant:2026.12.3
     restart: unless-stopped
     environment:
       - TZ=${TZ:-Europe/Paris}
