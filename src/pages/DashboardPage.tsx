@@ -308,11 +308,19 @@ export function DashboardPage() {
           subtitle="Reliez Aether à votre instance Home Assistant locale pour piloter toutes vos marques en temps réel."
           action={
             <StatusBadge
-              tone={haStatus === "reconnecting" ? "warning" : "danger"}
+              tone={
+                haStatus === "reconnecting" || haStatus === "syncing"
+                  ? "warning"
+                  : "danger"
+              }
               dot
-              pulse={haStatus === "reconnecting"}
+              pulse={haStatus === "reconnecting" || haStatus === "syncing"}
             >
-              {haStatus === "reconnecting" ? "Reconnexion..." : "Non connecté"}
+              {haStatus === "syncing"
+                ? "Synchronisation..."
+                : haStatus === "reconnecting"
+                  ? "Reconnexion..."
+                  : "Non connecté"}
             </StatusBadge>
           }
         >

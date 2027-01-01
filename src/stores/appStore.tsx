@@ -75,6 +75,7 @@ import {
   evaluateAutomationConditions,
   formatCurrentHhMm,
   formatDateMinuteKey,
+  shouldTriggerEntityStateTransition,
   type AutomationExecutionLog,
 } from "../utils/automationEngine";
 import {
@@ -288,6 +289,9 @@ function AppProviderInner({ children }: { children: ReactNode }) {
   const appearanceSaveTimerRef = useRef<number | null>(null);
   const lastTimeTriggerRef = useRef<Map<string, string>>(new Map());
   const prevEntityStatesRef = useRef<Record<string, string>>({});
+  const executeAutomationRef = useRef<
+    ((rule: AutomationRule, triggerLabel: string, ignoreConditions?: boolean) => Promise<void>) | null
+  >(null);
   const appStartTriggeredRef = useRef(false);
   const wsClientRef = useRef<HaWebSocketClient | null>(null);
   const portableConfigRef = useRef<AetherPortableConfig>(portableConfig);
@@ -481,6 +485,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       wsClientRef.current.disconnect();
       wsClientRef.current = null;
     }
+    prevEntityStatesRef.current = {};
     setHaStatus("disconnected");
     setHaError(null);
     setWsLatencySamples([]);
@@ -542,12 +547,17 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     const dataset = createMockHomeAssistantDataset();
     mockModeRef.current = true;
     setMockMode(true);
-    setHaStatus("connected");
-    setHaVersion(dataset.version);
-    setHaError(null);
+    const freshStates: Record<string, string> = {};
+    for (const [id, ent] of Object.entries(dataset.entities)) {
+      freshStates[id] = ent.state;
+    }
+    prevEntityStatesRef.current = freshStates;
     entityStore.setAll(dataset.entities);
     setAreas(dataset.areas);
     setEntityAreaMap(dataset.entityAreaMap);
+    setHaVersion(dataset.version);
+    setHaError(null);
+    setHaStatus("connected");
     pushToast({
       severity: "info",
       title: "Mode Bac à sable activé",
@@ -584,15 +594,45 @@ function AppProviderInner({ children }: { children: ReactNode }) {
           setHaVersion(version);
         },
         onInitialData: (data) => {
+          // À chaque synchronisation / reconnexion, réinitialiser la mémoire des
+          // états serveur sans déclencher de règles sur les changements survenus hors-ligne.
+          const freshStates: Record<string, string> = {};
+          for (const [id, ent] of Object.entries(data.entities)) {
+            freshStates[id] = ent.state;
+          }
+          prevEntityStatesRef.current = freshStates;
           entityStore.setAll(data.entities);
           setAreas(data.areas);
           setEntityAreaMap(data.entityAreaMap);
         },
         onEntityChanged: (entityId, newState) => {
+          const prevState = prevEntityStatesRef.current[entityId];
           if (newState === null) {
+            delete prevEntityStatesRef.current[entityId];
             entityStore.removeEntity(entityId);
-          } else {
-            entityStore.upsertEntity(newState);
+            return;
+          }
+          prevEntityStatesRef.current[entityId] = newState.state;
+          entityStore.upsertEntity(newState);
+
+          // Ne déclencher les règles `entity_state` que sur des événements réels
+          // reçus de Home Assistant (jamais sur les patchs optimistes locaux) et
+          // en ignorant les transitions depuis/vers unavailable ou unknown.
+          for (const rule of portableConfigRef.current.automations) {
+            if (!rule.enabled || rule.trigger.kind !== "entity_state") continue;
+            if (rule.trigger.entityId !== entityId) continue;
+            if (
+              shouldTriggerEntityStateTransition(
+                prevState,
+                newState.state,
+                rule.trigger.toState,
+              )
+            ) {
+              void executeAutomationRef.current?.(
+                rule,
+                `${entityId} → ${newState.state}`,
+              );
+            }
           }
         },
       });
@@ -2697,33 +2737,10 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer);
   }, [executeAutomation]);
 
-  // Moteur d'automatisations : déclencheur sur changement d'état d'une entité HA
-  // (abonnement direct à entityStore sans re-render du provider).
+  // Maintient la référence à jour pour le callback WebSocket `onEntityChanged`
+  // afin que les règles `entity_state` ne réagissent qu'aux événements serveur HA.
   useEffect(() => {
-    const handleEntitiesChange = () => {
-      const currentEntities = entityStore.getSnapshot();
-      const prevStates = prevEntityStatesRef.current;
-      const isInitialLoad = Object.keys(prevStates).length === 0;
-      const nextStates: Record<string, string> = {};
-
-      for (const [id, ent] of Object.entries(currentEntities)) {
-        nextStates[id] = ent.state;
-        if (!isInitialLoad && prevStates[id] !== undefined && prevStates[id] !== ent.state) {
-          for (const rule of portableConfigRef.current.automations) {
-            if (!rule.enabled || rule.trigger.kind !== "entity_state") continue;
-            if (rule.trigger.entityId !== id) continue;
-            const expected = (rule.trigger.toState ?? "").trim().toLowerCase();
-            if (expected && ent.state.toLowerCase() !== expected) continue;
-            void executeAutomation(rule, `${id} → ${ent.state}`);
-          }
-        }
-      }
-
-      prevEntityStatesRef.current = nextStates;
-    };
-
-    handleEntitiesChange();
-    return entityStore.subscribeAll(handleEntitiesChange);
+    executeAutomationRef.current = executeAutomation;
   }, [executeAutomation]);
 
   // Boucle d'éclairage circadien adaptatif (toutes les 60 s) + détection de
@@ -2786,11 +2803,16 @@ function AppProviderInner({ children }: { children: ReactNode }) {
 
   // Surveillance coupe-veille : détecte les appareils énergivores oubliés
   // lorsque la session Windows reste verrouillée au-delà du seuil configuré.
+  // Attend `haStatus === "connected"` (post-resynchronisation) pour ne jamais agir sur un état périmé.
   useEffect(() => {
     if (!pcContext.sessionLocked) {
       sessionLockedSinceRef.current = null;
       forgottenNotifiedRef.current = false;
       setForgottenAlerts([]);
+      return;
+    }
+
+    if (haStatus !== "connected") {
       return;
     }
 
@@ -2843,7 +2865,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     checkForgotten();
     const timer = window.setInterval(checkForgotten, 60_000);
     return () => window.clearInterval(timer);
-  }, [pcContext.sessionLocked, callService, pushToast]);
+  }, [haStatus, pcContext.sessionLocked, callService, pushToast]);
 
   // Tick seconde par seconde du minuteur Focus / Pomodoro Domotique.
   useEffect(() => {

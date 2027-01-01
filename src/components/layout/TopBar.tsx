@@ -38,6 +38,7 @@ const STATUS_META: Record<
   { label: string; tone: BadgeTone; pulse: boolean }
 > = {
   connected: { label: "Home Assistant connecté", tone: "success", pulse: false },
+  syncing: { label: "Synchronisation Home Assistant...", tone: "warning", pulse: true },
   reconnecting: { label: "Reconnexion en cours...", tone: "warning", pulse: true },
   disconnected: { label: "Home Assistant déconnecté", tone: "danger", pulse: false },
 };
