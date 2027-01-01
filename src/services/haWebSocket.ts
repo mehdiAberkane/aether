@@ -6,6 +6,9 @@ import type {
 } from "../types/ha";
 import type { HaConnectionStatus } from "../types/navigation";
 
+export const DEFAULT_COMMAND_TIMEOUT_MS = 10_000;
+export const DEFAULT_PING_TIMEOUT_MS = 5_000;
+
 export interface HaInitialData {
   entities: Record<string, HaEntity>;
   areas: Record<string, HaArea>;
@@ -19,9 +22,20 @@ export interface HaWebSocketCallbacks {
   onEntityChanged: (entityId: string, newState: HaEntity | null) => void;
 }
 
+export interface HaWebSocketOptions {
+  commandTimeoutMs?: number;
+  pingTimeoutMs?: number;
+}
+
 interface PendingRequest {
   resolve: (result: unknown) => void;
   reject: (err: Error) => void;
+  timer: number;
+}
+
+interface BufferedStateEvent {
+  entityId: string;
+  newState: HaEntity | null;
 }
 
 interface HaWsMessage {
@@ -56,18 +70,30 @@ export class HaWebSocketClient {
   private readonly wsUrl: string;
   private readonly token: string;
   private readonly callbacks: HaWebSocketCallbacks;
+  private readonly commandTimeoutMs: number;
+  private readonly pingTimeoutMs: number;
 
   private socket: WebSocket | null = null;
   private disposed = false;
+  private syncing = false;
+  private bufferedEvents: BufferedStateEvent[] = [];
   private nextId = 1;
   private reconnectAttempt = 0;
   private reconnectTimer: number | null = null;
   private pending = new Map<number, PendingRequest>();
 
-  constructor(url: string, token: string, callbacks: HaWebSocketCallbacks) {
+  constructor(
+    url: string,
+    token: string,
+    callbacks: HaWebSocketCallbacks,
+    options: HaWebSocketOptions = {},
+  ) {
     this.wsUrl = toWebSocketUrl(url);
     this.token = token;
     this.callbacks = callbacks;
+    this.commandTimeoutMs =
+      options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+    this.pingTimeoutMs = options.pingTimeoutMs ?? DEFAULT_PING_TIMEOUT_MS;
   }
 
   public connect(): void {
@@ -76,35 +102,68 @@ export class HaWebSocketClient {
     this.openSocket();
   }
 
-  public async ping(): Promise<number> {
+  public getPendingCount(): number {
+    return this.pending.size;
+  }
+
+  public async ping(timeoutMs = this.pingTimeoutMs): Promise<number> {
+    const sock = this.socket;
+    if (!sock || sock.readyState !== WebSocket.OPEN) {
+      throw new Error("WebSocket non connecté.");
+    }
     const start = performance.now();
-    await this.sendCommand("ping");
-    return Math.max(1, Math.round(performance.now() - start));
+    try {
+      await this.sendCommand("ping", {}, timeoutMs);
+      return Math.max(1, Math.round(performance.now() - start));
+    } catch (err: unknown) {
+      if (!this.disposed && this.socket === sock) {
+        this.forceReconnect(
+          "Home Assistant ne répond plus au ping. Reconnexion en cours...",
+        );
+      }
+      throw err;
+    }
   }
 
   public disconnect(): void {
     this.disposed = true;
+    this.syncing = false;
+    this.bufferedEvents = [];
     this.clearReconnectTimer();
     this.rejectAllPending("Connexion WebSocket fermée.");
-    if (this.socket) {
-      const sock = this.socket;
-      this.socket = null;
-      sock.onopen = null;
-      sock.onmessage = null;
-      sock.onerror = null;
-      sock.onclose = null;
-      if (
-        sock.readyState === WebSocket.OPEN ||
-        sock.readyState === WebSocket.CONNECTING
-      ) {
-        sock.close();
-      }
-    }
+    this.closeCurrentSocket();
     this.callbacks.onStatusChange("disconnected", null);
+  }
+
+  private closeCurrentSocket(): void {
+    if (!this.socket) return;
+    const sock = this.socket;
+    this.socket = null;
+    sock.onopen = null;
+    sock.onmessage = null;
+    sock.onerror = null;
+    sock.onclose = null;
+    if (
+      sock.readyState === WebSocket.OPEN ||
+      sock.readyState === WebSocket.CONNECTING
+    ) {
+      sock.close();
+    }
+  }
+
+  private forceReconnect(reason: string): void {
+    if (this.disposed) return;
+    this.syncing = false;
+    this.bufferedEvents = [];
+    this.closeCurrentSocket();
+    this.rejectAllPending(reason);
+    this.scheduleReconnect(reason);
   }
 
   private openSocket(): void {
     if (this.disposed) return;
+    this.syncing = false;
+    this.bufferedEvents = [];
     this.callbacks.onStatusChange("reconnecting", null);
 
     let sock: WebSocket;
@@ -119,7 +178,7 @@ export class HaWebSocketClient {
 
     sock.onmessage = (event: MessageEvent) => {
       if (this.disposed || this.socket !== sock) return;
-      this.handleMessage(String(event.data));
+      this.handleMessage(sock, String(event.data));
     };
 
     sock.onerror = () => {
@@ -129,6 +188,8 @@ export class HaWebSocketClient {
     sock.onclose = () => {
       if (this.disposed || this.socket !== sock) return;
       this.socket = null;
+      this.syncing = false;
+      this.bufferedEvents = [];
       this.rejectAllPending("Connexion interrompue.");
       this.scheduleReconnect(
         "Connexion interrompue avec Home Assistant. Tentative de reconnexion...",
@@ -136,7 +197,7 @@ export class HaWebSocketClient {
     };
   }
 
-  private handleMessage(raw: string): void {
+  private handleMessage(sock: WebSocket, raw: string): void {
     let msg: HaWsMessage;
     try {
       msg = JSON.parse(raw) as HaWsMessage;
@@ -157,16 +218,21 @@ export class HaWebSocketClient {
         this.callbacks.onVersion(msg.ha_version);
       }
       this.reconnectAttempt = 0;
-      this.callbacks.onStatusChange("connected", null);
-      void this.bootstrapSession();
+      this.syncing = true;
+      this.bufferedEvents = [];
+      // Ne pas annoncer "connected" avant la fin complète de bootstrapSession().
+      this.callbacks.onStatusChange("syncing", null);
+      void this.bootstrapSession(sock);
       return;
     }
 
     if (msg.type === "auth_invalid") {
       this.disposed = true;
+      this.syncing = false;
+      this.bufferedEvents = [];
       this.clearReconnectTimer();
-      this.socket?.close();
-      this.socket = null;
+      this.rejectAllPending("Jeton d'accès refusé.");
+      this.closeCurrentSocket();
       this.callbacks.onStatusChange(
         "disconnected",
         "Jeton d'accès refusé par Home Assistant. Vérifiez votre token dans Paramètres.",
@@ -177,6 +243,7 @@ export class HaWebSocketClient {
     if (msg.type === "pong" && typeof msg.id === "number") {
       const entry = this.pending.get(msg.id);
       if (!entry) return;
+      window.clearTimeout(entry.timer);
       this.pending.delete(msg.id);
       entry.resolve(true);
       return;
@@ -185,6 +252,7 @@ export class HaWebSocketClient {
     if (msg.type === "result" && typeof msg.id === "number") {
       const entry = this.pending.get(msg.id);
       if (!entry) return;
+      window.clearTimeout(entry.timer);
       this.pending.delete(msg.id);
       if (msg.success) {
         entry.resolve(msg.result);
@@ -201,15 +269,23 @@ export class HaWebSocketClient {
       msg.event?.event_type === "state_changed" &&
       msg.event.data?.entity_id
     ) {
-      this.callbacks.onEntityChanged(
-        msg.event.data.entity_id,
-        msg.event.data.new_state ?? null,
-      );
+      const entityId = msg.event.data.entity_id;
+      const newState = msg.event.data.new_state ?? null;
+      if (this.syncing) {
+        this.bufferedEvents.push({ entityId, newState });
+      } else {
+        this.callbacks.onEntityChanged(entityId, newState);
+      }
     }
   }
 
-  private async bootstrapSession(): Promise<void> {
+  private async bootstrapSession(sock: WebSocket): Promise<void> {
     try {
+      // 1. S'abonner AVANT de lire get_states pour ne perdre aucun événement en transit.
+      await this.sendCommand("subscribe_events", { event_type: "state_changed" });
+      if (this.disposed || this.socket !== sock) return;
+
+      // 2. Charger l'état initial (obligatoire) et les registres (optionnels).
       const [statesRes, areasRes, entityRegRes, deviceRegRes] = await Promise.allSettled([
         this.sendCommand("get_states"),
         this.sendCommand("config/area_registry/list"),
@@ -217,14 +293,20 @@ export class HaWebSocketClient {
         this.sendCommand("config/device_registry/list"),
       ]);
 
-      if (this.disposed) return;
+      if (this.disposed || this.socket !== sock) return;
+
+      if (statesRes.status !== "fulfilled" || !Array.isArray(statesRes.value)) {
+        const reason =
+          statesRes.status === "rejected"
+            ? String(statesRes.reason)
+            : "Réponse get_states invalide.";
+        throw new Error(`Échec de synchronisation des états : ${reason}`);
+      }
 
       const entities: Record<string, HaEntity> = {};
-      if (statesRes.status === "fulfilled" && Array.isArray(statesRes.value)) {
-        for (const item of statesRes.value as HaEntity[]) {
-          if (item && typeof item.entity_id === "string") {
-            entities[item.entity_id] = item;
-          }
+      for (const item of statesRes.value as HaEntity[]) {
+        if (item && typeof item.entity_id === "string") {
+          entities[item.entity_id] = item;
         }
       }
 
@@ -258,13 +340,23 @@ export class HaWebSocketClient {
         }
       }
 
+      // 3. Publier l'état frais, rejouer les événements tamponnés, puis annoncer "connected".
       this.callbacks.onInitialData({ entities, areas, entityAreaMap });
 
-      await this.sendCommand("subscribe_events", { event_type: "state_changed" });
+      const pendingEvents = this.bufferedEvents;
+      this.bufferedEvents = [];
+      this.syncing = false;
+      for (const ev of pendingEvents) {
+        if (this.disposed || this.socket !== sock) return;
+        this.callbacks.onEntityChanged(ev.entityId, ev.newState);
+      }
+
+      if (!this.disposed && this.socket === sock) {
+        this.callbacks.onStatusChange("connected", null);
+      }
     } catch (err: unknown) {
-      if (!this.disposed) {
-        this.callbacks.onStatusChange(
-          "reconnecting",
+      if (!this.disposed && this.socket === sock) {
+        this.forceReconnect(
           `Erreur d'initialisation temps réel : ${String(err)}`,
         );
       }
@@ -274,13 +366,23 @@ export class HaWebSocketClient {
   private sendCommand(
     type: string,
     payload: Record<string, unknown> = {},
+    timeoutMs = this.commandTimeoutMs,
   ): Promise<unknown> {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error("WebSocket non connecté."));
     }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer = window.setTimeout(() => {
+        if (this.pending.delete(id)) {
+          reject(
+            new Error(
+              `Délai dépassé pour la commande WebSocket '${type}' (${timeoutMs} ms).`,
+            ),
+          );
+        }
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
       this.sendRaw({ id, type, ...payload });
     });
   }
@@ -313,7 +415,10 @@ export class HaWebSocketClient {
 
   private rejectAllPending(reason: string): void {
     const err = new Error(reason);
-    this.pending.forEach((req) => req.reject(err));
+    this.pending.forEach((req) => {
+      window.clearTimeout(req.timer);
+      req.reject(err);
+    });
     this.pending.clear();
   }
 }

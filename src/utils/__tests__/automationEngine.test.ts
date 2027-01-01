@@ -3,6 +3,7 @@ import type { HaEntity } from "../../types/ha";
 import {
   captureSceneActionsFromEntities,
   evaluateAutomationConditions,
+  shouldTriggerEntityStateTransition,
 } from "../automationEngine";
 
 const mockEntities: Record<string, HaEntity> = {
@@ -90,5 +91,25 @@ describe("automationEngine", () => {
         state: "off",
       },
     ]);
+  });
+
+  it("écarte les transitions depuis/vers unavailable ou unknown et les resynchronisations (AET-62)", () => {
+    expect(shouldTriggerEntityStateTransition("unavailable", "on", "on")).toBe(
+      false,
+    );
+    expect(shouldTriggerEntityStateTransition("unknown", "on", "on")).toBe(
+      false,
+    );
+    expect(shouldTriggerEntityStateTransition("on", "unavailable", "")).toBe(
+      false,
+    );
+    expect(shouldTriggerEntityStateTransition("on", "unknown", "")).toBe(false);
+    expect(shouldTriggerEntityStateTransition(undefined, "on", "on")).toBe(
+      false,
+    );
+    expect(shouldTriggerEntityStateTransition("on", "on", "on")).toBe(false);
+    expect(shouldTriggerEntityStateTransition("off", "on", "off")).toBe(false);
+    expect(shouldTriggerEntityStateTransition("off", "on", "on")).toBe(true);
+    expect(shouldTriggerEntityStateTransition("off", "on", null)).toBe(true);
   });
 });

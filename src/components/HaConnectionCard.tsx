@@ -124,15 +124,17 @@ export function HaConnectionCard() {
   const badgeTone =
     haStatus === "connected"
       ? "success"
-      : haStatus === "reconnecting"
+      : haStatus === "reconnecting" || haStatus === "syncing"
         ? "warning"
         : "danger";
   const badgeLabel =
     haStatus === "connected"
       ? `Connecté${haVersion ? ` (v${haVersion})` : ""}`
-      : haStatus === "reconnecting"
-        ? "Reconnexion..."
-        : "Déconnecté";
+      : haStatus === "syncing"
+        ? "Synchronisation..."
+        : haStatus === "reconnecting"
+          ? "Reconnexion..."
+          : "Déconnecté";
 
   return (
     <Card
@@ -142,7 +144,7 @@ export function HaConnectionCard() {
         <StatusBadge
           tone={badgeTone}
           dot
-          pulse={haStatus === "reconnecting"}
+          pulse={haStatus === "reconnecting" || haStatus === "syncing"}
         >
           {badgeLabel}
         </StatusBadge>

@@ -35,6 +35,41 @@ export function formatDateMinuteKey(now: Date): string {
   return `${y}-${m}-${d} ${formatCurrentHhMm(now)}`;
 }
 
+const TRANSIENT_UNAVAILABLE_STATES = new Set(["unavailable", "unknown"]);
+
+/**
+ * Détermine si une transition d'état reçue de Home Assistant doit déclencher
+ * une règle `entity_state`.
+ * - Ignore les chargements initiaux / resynchronisations (`prevState === undefined`).
+ * - Ignore les états identiques.
+ * - Ignore les transitions depuis ou vers `unavailable` / `unknown` (ex. redémarrage HA).
+ */
+export function shouldTriggerEntityStateTransition(
+  prevState: string | undefined,
+  nextState: string | undefined,
+  expectedToState?: string | null,
+): boolean {
+  if (prevState === undefined || nextState === undefined) {
+    return false;
+  }
+  const prevNorm = prevState.trim().toLowerCase();
+  const nextNorm = nextState.trim().toLowerCase();
+  if (!prevNorm || !nextNorm || prevNorm === nextNorm) {
+    return false;
+  }
+  if (
+    TRANSIENT_UNAVAILABLE_STATES.has(prevNorm) ||
+    TRANSIENT_UNAVAILABLE_STATES.has(nextNorm)
+  ) {
+    return false;
+  }
+  const expected = (expectedToState ?? "").trim().toLowerCase();
+  if (expected && nextNorm !== expected) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Évalue toutes les conditions optionnelles (ET logique) d'une règle d'automatisation.
  */

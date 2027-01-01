@@ -6,7 +6,11 @@ export type NavPageId =
   | "watchtower"
   | "settings";
 
-export type HaConnectionStatus = "connected" | "reconnecting" | "disconnected";
+export type HaConnectionStatus =
+  | "connected"
+  | "syncing"
+  | "reconnecting"
+  | "disconnected";
 
 export type ToastSeverity = "success" | "error" | "info" | "warning";
 
