@@ -92,6 +92,21 @@ export async function savePortableConfig(
   return invoke<ConfigSummary>("save_portable_config", { config });
 }
 
+export async function hasConfigBackup(): Promise<boolean> {
+  if (!isTauriRuntime()) {
+    return false;
+  }
+  return invoke<boolean>("has_config_backup");
+}
+
+export async function restoreConfigBackup(): Promise<AetherPortableConfig> {
+  return invoke<AetherPortableConfig>("restore_config_backup");
+}
+
+export async function resetCorruptConfig(): Promise<AetherPortableConfig> {
+  return invoke<AetherPortableConfig>("reset_corrupt_config");
+}
+
 export async function exportConfigDialog(
   fallbackConfig?: AetherPortableConfig,
 ): Promise<ExportResult> {

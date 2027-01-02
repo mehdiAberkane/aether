@@ -14,7 +14,13 @@ import {
   getWallpaperDataUrl,
   pickWallpaperDialog,
 } from "../services/appearanceService";
-import { getPortableConfig, savePortableConfig } from "../services/configService";
+import {
+  getPortableConfig,
+  hasConfigBackup,
+  resetCorruptConfig,
+  restoreConfigBackup,
+  savePortableConfig as savePortableConfigRaw,
+} from "../services/configService";
 import {
   callHaService,
   clearHaCredentials,
@@ -136,6 +142,18 @@ const DEFAULT_HA_CREDS_STATUS: HaCredentialsStatus = {
   tokenPreview: null,
 };
 
+async function persistPortableConfig(
+  configLoadedRef: { current: boolean },
+  config: AetherPortableConfig,
+) {
+  if (!configLoadedRef.current) {
+    throw new Error(
+      "Sauvegarde bloquée : la configuration locale n'a pas pu être chargée. Utilisez le bandeau d'alerte pour réessayer, restaurer la copie (.bak) ou repartir de zéro.",
+    );
+  }
+  return savePortableConfigRaw(config);
+}
+
 export interface LightStateUpdate {
   brightness?: number;
   color_temp_kelvin?: number;
@@ -231,6 +249,12 @@ interface AppContextValue {
   portableConfig: AetherPortableConfig;
   setPortableConfig: (config: AetherPortableConfig) => void;
   refreshPortableConfig: () => Promise<void>;
+  configLoaded: boolean;
+  configLoadError: string | null;
+  configBackupAvailable: boolean;
+  retryLoadPortableConfig: () => Promise<void>;
+  restorePortableConfigBackup: () => Promise<void>;
+  resetCorruptPortableConfig: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -258,6 +282,10 @@ function AppProviderInner({ children }: { children: ReactNode }) {
   const [portableConfig, setPortableConfig] = useState<AetherPortableConfig>(
     DEFAULT_PORTABLE_CONFIG,
   );
+  const [configLoaded, setConfigLoaded] = useState<boolean>(() => !isTauriRuntime());
+  const configLoadedRef = useRef<boolean>(!isTauriRuntime());
+  const [configLoadError, setConfigLoadError] = useState<string | null>(null);
+  const [configBackupAvailable, setConfigBackupAvailable] = useState<boolean>(false);
   const [shortcutStatus, setShortcutStatus] = useState<ShortcutSyncReport>(
     EMPTY_SHORTCUT_REPORT,
   );
@@ -647,15 +675,80 @@ function AppProviderInner({ children }: { children: ReactNode }) {
 
   const refreshPortableConfig = useCallback(async () => {
     if (!isTauriRuntime()) {
+      configLoadedRef.current = true;
+      setConfigLoaded(true);
+      setConfigLoadError(null);
       return;
     }
     try {
       const loaded = await getPortableConfig();
+      configLoadedRef.current = true;
+      setConfigLoaded(true);
+      setConfigLoadError(null);
+      setConfigBackupAvailable(false);
       setPortableConfig(loaded);
+    } catch (err: unknown) {
+      configLoadedRef.current = false;
+      setConfigLoaded(false);
+      const message = String(err);
+      setConfigLoadError(message);
+      const hasBak = await hasConfigBackup().catch(() => false);
+      setConfigBackupAvailable(hasBak);
+      pushToast({
+        severity: "error",
+        title: "Configuration locale illisible",
+        description:
+          "Les sauvegardes sont bloquées pour protéger votre fichier. Utilisez le bandeau d'alerte pour récupérer votre configuration.",
+      });
+    }
+  }, [pushToast]);
+
+  const retryLoadPortableConfig = useCallback(async () => {
+    await refreshPortableConfig();
+  }, [refreshPortableConfig]);
+
+  const restorePortableConfigBackup = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const restored = await restoreConfigBackup();
+      configLoadedRef.current = true;
+      setConfigLoaded(true);
+      setConfigLoadError(null);
+      setConfigBackupAvailable(false);
+      setPortableConfig(restored);
+      pushToast({
+        severity: "success",
+        title: "Copie de secours restaurée",
+        description: "La configuration précédente (.bak) a été rechargée.",
+      });
     } catch (err: unknown) {
       pushToast({
         severity: "error",
-        title: "Configuration locale indisponible",
+        title: "Échec de la restauration de la copie",
+        description: String(err),
+      });
+    }
+  }, [pushToast]);
+
+  const resetCorruptPortableConfig = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const fresh = await resetCorruptConfig();
+      configLoadedRef.current = true;
+      setConfigLoaded(true);
+      setConfigLoadError(null);
+      setConfigBackupAvailable(false);
+      setPortableConfig(fresh);
+      pushToast({
+        severity: "info",
+        title: "Configuration réinitialisée",
+        description:
+          "L'ancien fichier illisible a été mis de côté (.corrupt-*.json) dans AppData.",
+      });
+    } catch (err: unknown) {
+      pushToast({
+        severity: "error",
+        title: "Impossible de réinitialiser la configuration",
         description: String(err),
       });
     }
@@ -849,7 +942,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
         return;
       }
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
       } catch (err: unknown) {
         setPortableConfig(prevConfig);
         pushToast({
@@ -951,7 +1044,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
         return;
       }
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
       } catch (err: unknown) {
         setPortableConfig(prevConfig);
         pushToast({
@@ -1228,7 +1321,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       }
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
       } catch (err: unknown) {
         setPortableConfig(prevConfig);
         pushToast({
@@ -1264,7 +1357,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       }
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         pushToast({
           severity: "info",
           title: "Appareil masqué",
@@ -1305,7 +1398,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       }
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         pushToast({
           severity: "success",
           title: "Appareil réaffiché",
@@ -1345,7 +1438,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     }
 
     try {
-      await savePortableConfig(nextConfig);
+      await persistPortableConfig(configLoadedRef, nextConfig);
       pushToast({
         severity: "success",
         title: "Tous les appareils ont été réaffichés",
@@ -1379,7 +1472,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       }
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         pushToast({
           severity: "success",
           title: exists ? "Groupe mis à jour" : "Groupe créé",
@@ -1429,7 +1522,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       }
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         pushToast({
           severity: "info",
           title: "Groupe supprimé",
@@ -1617,7 +1710,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       if (!isTauriRuntime()) return;
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         pushToast({
           severity: "success",
           title: exists ? "Scène mise à jour" : "Scène créée",
@@ -1665,7 +1758,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       if (!isTauriRuntime()) return;
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         pushToast({
           severity: "info",
           title: "Scène supprimée",
@@ -1789,7 +1882,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       if (!isTauriRuntime()) return;
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         pushToast({
           severity: "success",
           title: exists ? "Règle mise à jour" : "Règle créée",
@@ -1821,7 +1914,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       if (!isTauriRuntime()) return;
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         pushToast({
           severity: "info",
           title: "Règle supprimée",
@@ -1853,7 +1946,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       if (!isTauriRuntime()) return;
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
       } catch (err: unknown) {
         setPortableConfig(prevConfig);
         pushToast({
@@ -1896,7 +1989,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       }
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         const report = await getShortcutSyncStatus();
         setShortcutStatus(report);
         const regError = report.errors[shortcut.id];
@@ -1944,7 +2037,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       }
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         const report = await getShortcutSyncStatus();
         setShortcutStatus(report);
         pushToast({
@@ -1985,7 +2078,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       }
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         const report = await getShortcutSyncStatus();
         setShortcutStatus(report);
         const regError = report.errors[shortcutId];
@@ -2044,7 +2137,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       }
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         if (typeof patch.idleThresholdMinutes === "number") {
           await setPcContextIdleThreshold(patch.idleThresholdMinutes);
         }
@@ -2082,7 +2175,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       }
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         pushToast({
           severity: "success",
           title: exists ? "Règle PC mise à jour" : "Règle PC créée",
@@ -2121,7 +2214,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       }
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
         pushToast({
           severity: "info",
           title: "Règle PC supprimée",
@@ -2162,7 +2255,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       }
 
       try {
-        await savePortableConfig(nextConfig);
+        await persistPortableConfig(configLoadedRef, nextConfig);
       } catch (err: unknown) {
         setPortableConfig(prevConfig);
         pushToast({
@@ -2200,7 +2293,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       }
       appearanceSaveTimerRef.current = window.setTimeout(() => {
         appearanceSaveTimerRef.current = null;
-        void savePortableConfig(portableConfigRef.current).catch(
+        void persistPortableConfig(configLoadedRef, portableConfigRef.current).catch(
           (err: unknown) => {
             pushToast({
               severity: "error",
@@ -2286,7 +2379,7 @@ function AppProviderInner({ children }: { children: ReactNode }) {
     }
     try {
       await clearWallpaper();
-      await savePortableConfig(nextConfig);
+      await persistPortableConfig(configLoadedRef, nextConfig);
       pushToast({
         severity: "success",
         title: "Apparence réinitialisée",
@@ -3204,6 +3297,12 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       portableConfig,
       setPortableConfig,
       refreshPortableConfig,
+      configLoaded,
+      configLoadError,
+      configBackupAvailable,
+      retryLoadPortableConfig,
+      restorePortableConfigBackup,
+      resetCorruptPortableConfig,
     }),
     [
       appVersion,
@@ -3281,6 +3380,12 @@ function AppProviderInner({ children }: { children: ReactNode }) {
       clearActivityLogs,
       portableConfig,
       refreshPortableConfig,
+      configLoaded,
+      configLoadError,
+      configBackupAvailable,
+      retryLoadPortableConfig,
+      restorePortableConfigBackup,
+      resetCorruptPortableConfig,
     ],
   );
 

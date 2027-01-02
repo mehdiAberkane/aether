@@ -40,6 +40,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             config::get_portable_config,
             config::save_portable_config,
+            config::has_config_backup,
+            config::restore_config_backup,
+            config::reset_corrupt_config,
             config::export_config_dialog,
             config::import_config_dialog,
             ha::get_ha_credentials_status,
