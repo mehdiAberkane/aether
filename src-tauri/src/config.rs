@@ -26,6 +26,9 @@ pub const MAX_PC_CONTEXT_RULES: usize = 64;
 pub const MAX_CIRCADIAN_ENTITIES: usize = 64;
 pub const MAX_VITAL_ENTITIES: usize = 64;
 pub const MAX_DELAY_SECONDS: u32 = 3600;
+pub const MAX_ICON_LEN: usize = 64;
+pub const MAX_COLOR_LEN: usize = 32;
+pub const MAX_PROCESS_FILTER_LEN: usize = 128;
 const CONFIG_FILE_NAME: &str = "portable-config.json";
 const DEFAULT_EXPORT_FILE_NAME: &str = "aether-config.json";
 
@@ -670,6 +673,22 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
                 group.id
             ));
         }
+        if let Some(icon) = &group.icon
+            && (icon.len() > MAX_ICON_LEN || icon.chars().any(char::is_control))
+        {
+            return Err(format!(
+                "Icône de groupe invalide pour '{}' (maximum {MAX_ICON_LEN} caractères sans caractères de contrôle).",
+                group.name
+            ));
+        }
+        if let Some(color) = &group.color
+            && (color.len() > MAX_COLOR_LEN || color.chars().any(char::is_control))
+        {
+            return Err(format!(
+                "Couleur de groupe invalide pour '{}' (maximum {MAX_COLOR_LEN} caractères sans caractères de contrôle).",
+                group.name
+            ));
+        }
         if group.entity_ids.len() > MAX_GROUP_ENTITIES {
             return Err(format!(
                 "Trop d'entités dans le groupe '{}' ({}, maximum autorisé : {MAX_GROUP_ENTITIES}).",
@@ -712,6 +731,14 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
             return Err(format!(
                 "Nom de scène invalide pour '{}' (1 à 100 caractères requis).",
                 scene.id
+            ));
+        }
+        if let Some(icon) = &scene.icon
+            && (icon.len() > MAX_ICON_LEN || icon.chars().any(char::is_control))
+        {
+            return Err(format!(
+                "Icône de scène invalide pour '{}' (maximum {MAX_ICON_LEN} caractères sans caractères de contrôle).",
+                scene.name
             ));
         }
         if scene.actions.len() > MAX_SCENE_ACTIONS {
@@ -1031,6 +1058,14 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
                 rule.trigger, rule.name
             ));
         }
+        if let Some(filter) = &rule.process_filter
+            && (filter.len() > MAX_PROCESS_FILTER_LEN || filter.chars().any(char::is_control))
+        {
+            return Err(format!(
+                "Filtre de processus invalide pour '{}' (maximum {MAX_PROCESS_FILTER_LEN} caractères sans caractères de contrôle).",
+                rule.name
+            ));
+        }
         if rule.trigger == "app_active"
             && rule
                 .process_filter
@@ -1216,6 +1251,40 @@ pub fn validate_portable_config(config: &AetherPortableConfig) -> Result<(), Str
     Ok(())
 }
 
+/// Migre une valeur JSON de configuration d'un schéma antérieur (< CURRENT_SCHEMA_VERSION)
+/// vers CURRENT_SCHEMA_VERSION. Refuse tout schéma supérieur (> CURRENT_SCHEMA_VERSION).
+fn migrate_config_value(mut value: serde_json::Value) -> Result<serde_json::Value, String> {
+    let obj = value
+        .as_object_mut()
+        .ok_or_else(|| "Format JSON de configuration invalide : objet JSON attendu.".to_string())?;
+
+    if let Some(version_val) = obj.get("schemaVersion") {
+        let version = version_val.as_u64().ok_or_else(|| {
+            "Format JSON de configuration invalide : schemaVersion doit être un entier positif."
+                .to_string()
+        })?;
+        if version > u64::from(CURRENT_SCHEMA_VERSION) {
+            return Err(format!(
+                "Version de schéma non supportée : {version} (attendue : {CURRENT_SCHEMA_VERSION})."
+            ));
+        }
+        if version < u64::from(CURRENT_SCHEMA_VERSION) {
+            // Migration depuis un schéma antérieur (ex. v0 -> v1) :
+            // met à jour schemaVersion et complète les collections absentes par des listes vides.
+            obj.insert(
+                "schemaVersion".to_string(),
+                serde_json::Value::from(CURRENT_SCHEMA_VERSION),
+            );
+            for list_key in ["favorites", "groups", "scenes", "automations", "shortcuts"] {
+                obj.entry(list_key.to_string())
+                    .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+            }
+        }
+    }
+
+    Ok(value)
+}
+
 pub fn parse_and_validate_config_bytes(bytes: &[u8]) -> Result<AetherPortableConfig, String> {
     if bytes.len() > MAX_IMPORT_BYTES {
         return Err(format!(
@@ -1224,7 +1293,10 @@ pub fn parse_and_validate_config_bytes(bytes: &[u8]) -> Result<AetherPortableCon
             MAX_IMPORT_BYTES
         ));
     }
-    let config: AetherPortableConfig = serde_json::from_slice(bytes)
+    let raw_value: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|e| format!("Format JSON de configuration invalide : {e}"))?;
+    let migrated = migrate_config_value(raw_value)?;
+    let config: AetherPortableConfig = serde_json::from_value(migrated)
         .map_err(|e| format!("Format JSON de configuration invalide : {e}"))?;
     validate_portable_config(&config)?;
     Ok(config)
@@ -1235,7 +1307,58 @@ pub fn serialize_portable_config(config: &AetherPortableConfig) -> Result<Vec<u8
     let mut json = serde_json::to_string_pretty(config)
         .map_err(|e| format!("Erreur de sérialisation JSON : {e}"))?;
     json.push('\n');
-    Ok(json.into_bytes())
+    let bytes = json.into_bytes();
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(format!(
+            "Configuration trop volumineuse après sérialisation ({} octets, maximum autorisé : {} octets).",
+            bytes.len(),
+            MAX_IMPORT_BYTES
+        ));
+    }
+    Ok(bytes)
+}
+
+pub fn backup_path_for(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("portable-config.json");
+    path.with_file_name(format!("{file_name}.bak"))
+}
+
+fn quarantine_path_for(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("portable-config.json");
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let seq = ATOMIC_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    path.with_file_name(format!("{file_name}.corrupt-{ts}-{seq}.json"))
+}
+
+/// Empêche d'écraser un fichier local dont la version de schéma est supérieure
+/// à celle supportée par cette version d'Aether.
+fn ensure_not_overwriting_newer_schema(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let Ok(existing_bytes) = fs::read(path) else {
+        return Ok(());
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&existing_bytes) else {
+        return Ok(());
+    };
+    if let Some(version) = val.get("schemaVersion").and_then(|v| v.as_u64())
+        && version > u64::from(CURRENT_SCHEMA_VERSION)
+    {
+        return Err(format!(
+            "Refus d'écraser la configuration locale : sa version de schéma ({version}) est plus récente que cette version d'Aether ({CURRENT_SCHEMA_VERSION})."
+        ));
+    }
+    Ok(())
 }
 
 static ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1300,7 +1423,14 @@ pub fn load_config_from_path(path: &Path) -> Result<AetherPortableConfig, String
 }
 
 fn save_config_to_path_unlocked(path: &Path, config: &AetherPortableConfig) -> Result<(), String> {
+    ensure_not_overwriting_newer_schema(path)?;
     let bytes = serialize_portable_config(config)?;
+    if path.exists() {
+        let previous_bytes = fs::read(path).map_err(|e| {
+            format!("Impossible de lire la configuration précédente pour sauvegarde .bak : {e}")
+        })?;
+        atomic_write(&backup_path_for(path), &previous_bytes)?;
+    }
     atomic_write(path, &bytes)
 }
 
@@ -1309,6 +1439,57 @@ pub fn save_config_to_path(path: &Path, config: &AetherPortableConfig) -> Result
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     save_config_to_path_unlocked(path, config)
+}
+
+pub fn sync_home_assistant_url_at_path(path: &Path, url: &str) -> Result<(), String> {
+    let _lock = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut cfg = load_config_from_path(path)?;
+    cfg.home_assistant_url = Some(url.to_string());
+    save_config_to_path_unlocked(path, &cfg)
+}
+
+pub fn set_minimize_to_tray_at_path(path: &Path, enabled: bool) -> Result<(), String> {
+    let _lock = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut cfg = load_config_from_path(path)?;
+    cfg.system.minimize_to_tray = enabled;
+    save_config_to_path_unlocked(path, &cfg)
+}
+
+pub fn restore_config_backup_at_path(path: &Path) -> Result<AetherPortableConfig, String> {
+    let _lock = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let bak = backup_path_for(path);
+    if !bak.exists() {
+        return Err("Aucune copie de secours (.bak) disponible.".to_string());
+    }
+    let bak_bytes =
+        fs::read(&bak).map_err(|e| format!("Impossible de lire la copie de secours : {e}"))?;
+    let cfg = parse_and_validate_config_bytes(&bak_bytes)?;
+    if path.exists() {
+        let _ = fs::rename(path, quarantine_path_for(path));
+    }
+    let clean_bytes = serialize_portable_config(&cfg)?;
+    atomic_write(path, &clean_bytes)?;
+    Ok(cfg)
+}
+
+pub fn reset_corrupt_config_at_path(path: &Path) -> Result<AetherPortableConfig, String> {
+    let _lock = CONFIG_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if path.exists() {
+        fs::rename(path, quarantine_path_for(path))
+            .map_err(|e| format!("Impossible de mettre de côté le fichier illisible : {e}"))?;
+    }
+    let default_cfg = AetherPortableConfig::default();
+    let bytes = serialize_portable_config(&default_cfg)?;
+    atomic_write(path, &bytes)?;
+    Ok(default_cfg)
 }
 
 pub fn export_config_to_path(
@@ -1356,12 +1537,7 @@ fn app_config_file_path(app: &AppHandle) -> Result<PathBuf, String> {
 
 pub(crate) fn sync_home_assistant_url(app: &AppHandle, url: &str) -> Result<(), String> {
     let path = app_config_file_path(app)?;
-    let _lock = CONFIG_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut cfg = load_config_from_path(&path).unwrap_or_default();
-    cfg.home_assistant_url = Some(url.to_string());
-    save_config_to_path_unlocked(&path, &cfg)
+    sync_home_assistant_url_at_path(&path, url)
 }
 
 pub(crate) fn load_current_config(app: &AppHandle) -> AetherPortableConfig {
@@ -1373,12 +1549,25 @@ pub(crate) fn load_current_config(app: &AppHandle) -> AetherPortableConfig {
 
 pub(crate) fn set_minimize_to_tray_in_config(app: &AppHandle, enabled: bool) -> Result<(), String> {
     let path = app_config_file_path(app)?;
-    let _lock = CONFIG_WRITE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut cfg = load_config_from_path(&path).unwrap_or_default();
-    cfg.system.minimize_to_tray = enabled;
-    save_config_to_path_unlocked(&path, &cfg)
+    set_minimize_to_tray_at_path(&path, enabled)
+}
+
+#[tauri::command]
+pub fn has_config_backup(app: AppHandle) -> Result<bool, String> {
+    let path = app_config_file_path(&app)?;
+    Ok(backup_path_for(&path).exists())
+}
+
+#[tauri::command]
+pub fn restore_config_backup(app: AppHandle) -> Result<AetherPortableConfig, String> {
+    let path = app_config_file_path(&app)?;
+    restore_config_backup_at_path(&path)
+}
+
+#[tauri::command]
+pub fn reset_corrupt_config(app: AppHandle) -> Result<AetherPortableConfig, String> {
+    let path = app_config_file_path(&app)?;
+    reset_corrupt_config_at_path(&path)
 }
 
 #[tauri::command]
@@ -1890,5 +2079,127 @@ mod tests {
             "switch.prise_meross".to_string(),
         ];
         assert!(validate_portable_config(&cfg_vital).is_err());
+    }
+
+    #[test]
+    fn invalid_config_file_is_never_overwritten_by_url_or_tray_sync() {
+        let dir = unique_temp_dir("invalid-sync");
+        let path = dir.join("portable-config.json");
+        let corrupt_bytes = b"{ \"schemaVersion\": 1, \"champInconnu\": true, invalid".to_vec();
+        fs::write(&path, &corrupt_bytes).expect("write corrupt file");
+
+        assert!(sync_home_assistant_url_at_path(&path, "http://localhost:8123").is_err());
+        assert_eq!(fs::read(&path).expect("read after url sync"), corrupt_bytes);
+
+        assert!(set_minimize_to_tray_at_path(&path, false).is_err());
+        assert_eq!(
+            fs::read(&path).expect("read after tray sync"),
+            corrupt_bytes
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_creates_backup_and_restore_recovers_previous_version() {
+        let dir = unique_temp_dir("backup-restore");
+        let path = dir.join("portable-config.json");
+
+        let mut v1 = sample_config();
+        v1.favorites = vec!["light.bureau_govee".to_string()];
+        save_config_to_path(&path, &v1).expect("save v1");
+        assert!(!backup_path_for(&path).exists());
+
+        let mut v2 = v1.clone();
+        v2.favorites.push("switch.prise_meross".to_string());
+        save_config_to_path(&path, &v2).expect("save v2");
+
+        // La version précédente v1 doit exister dans .bak
+        let bak_path = backup_path_for(&path);
+        assert!(bak_path.exists());
+        let bak_cfg = load_config_from_path(&bak_path).expect("load bak");
+        assert_eq!(bak_cfg, v1);
+
+        // Si le fichier principal est corrompu ensuite, restore_config_backup_at_path restaure v1
+        fs::write(&path, b"corrupt json").expect("corrupt main file");
+        let restored = restore_config_backup_at_path(&path).expect("restore backup");
+        assert_eq!(restored, v1);
+        assert_eq!(load_config_from_path(&path).expect("reload restored"), v1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lower_schema_is_migrated_and_higher_schema_is_never_overwritten() {
+        let dir = unique_temp_dir("schema-migration");
+        let path = dir.join("portable-config.json");
+
+        // Schéma inférieur (v0) migré automatiquement vers v1
+        let v0_payload = br#"{
+            "schemaVersion": 0,
+            "homeAssistantUrl": "http://localhost:8123",
+            "favorites": ["light.bureau"]
+        }"#;
+        let migrated = parse_and_validate_config_bytes(v0_payload).expect("migrate v0");
+        assert_eq!(migrated.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(migrated.favorites, vec!["light.bureau".to_string()]);
+
+        // Schéma supérieur (v2) : refusé à la lecture ET jamais écrasé à l'écriture
+        let v2_bytes = br#"{
+            "schemaVersion": 2,
+            "homeAssistantUrl": "http://localhost:8123",
+            "favorites": [],
+            "groups": [],
+            "scenes": [],
+            "automations": [],
+            "shortcuts": []
+        }"#
+        .to_vec();
+        fs::write(&path, &v2_bytes).expect("write v2");
+
+        assert!(load_config_from_path(&path).is_err());
+        let err = save_config_to_path(&path, &sample_config())
+            .expect_err("must refuse overwriting newer schema");
+        assert!(err.contains("plus récente"));
+        assert_eq!(fs::read(&path).expect("v2 untouched"), v2_bytes);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_enforces_free_string_bounds_and_written_file_is_always_readable() {
+        let mut bad_icon = sample_config();
+        bad_icon.groups[0].icon = Some("x".repeat(MAX_ICON_LEN + 1));
+        assert!(validate_portable_config(&bad_icon).is_err());
+
+        let mut bad_color = sample_config();
+        bad_color.groups[0].color = Some("#".repeat(MAX_COLOR_LEN + 1));
+        assert!(validate_portable_config(&bad_color).is_err());
+
+        let mut bad_scene_icon = sample_config();
+        bad_scene_icon.scenes[0].icon = Some("bad\nicon".to_string());
+        assert!(validate_portable_config(&bad_scene_icon).is_err());
+
+        let mut bad_filter = sample_config();
+        bad_filter.pc_context.rules.push(PcContextRule {
+            id: "pc-1".to_string(),
+            name: "App".to_string(),
+            enabled: true,
+            trigger: "app_active".to_string(),
+            process_filter: Some("a".repeat(MAX_PROCESS_FILTER_LEN + 1)),
+            target_type: "entity".to_string(),
+            target_id: "light.bureau_govee".to_string(),
+            action_state: "on".to_string(),
+            brightness: None,
+            rgb_color: None,
+            restore_on_end: false,
+        });
+        assert!(validate_portable_config(&bad_filter).is_err());
+
+        // Tout fichier sérialisé avec succès respecte MAX_IMPORT_BYTES et se relit immédiatement
+        let serialized = serialize_portable_config(&sample_config()).expect("serialize");
+        assert!(serialized.len() <= MAX_IMPORT_BYTES);
+        let reparsed = parse_and_validate_config_bytes(&serialized).expect("reparse");
+        assert_eq!(reparsed, sample_config());
     }
 }

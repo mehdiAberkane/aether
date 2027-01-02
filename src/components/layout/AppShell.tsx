@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ArrowDownToLine, FlaskConical, X } from "lucide-react";
+import { AlertTriangle, ArrowDownToLine, FlaskConical, RotateCcw, RefreshCw, Trash2, X } from "lucide-react";
 import { useAppStore } from "../../stores/appStore";
 import { useUiStore } from "../../stores/uiStore";
 import { resolveAppearance } from "../../utils/appearance";
@@ -17,6 +17,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     wallpaperDataUrl,
     mockMode,
     disableMockMode,
+    configLoadError,
+    configBackupAvailable,
+    retryLoadPortableConfig,
+    restorePortableConfigBackup,
+    resetCorruptPortableConfig,
   } = useAppStore();
 
   const appearance = resolveAppearance(portableConfig.appearance);
@@ -50,6 +55,53 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Sidebar />
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <TopBar />
+
+          {configLoadError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 border-b border-rose-500/40 bg-rose-950/85 px-6 py-3 text-xs text-rose-100 backdrop-blur-sm"
+            >
+              <div className="flex min-w-0 items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <div className="min-w-0">
+                  <div className="font-semibold text-rose-50">
+                    Configuration locale illisible — sauvegarde bloquée pour éviter toute perte
+                  </div>
+                  <p className="mt-0.5 break-words text-rose-200/90">
+                    {configLoadError}
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void retryLoadPortableConfig()}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Réessayer
+                </Button>
+                {configBackupAvailable && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => void restorePortableConfigBackup()}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Restaurer la copie (.bak)
+                  </Button>
+                )}
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => void resetCorruptPortableConfig()}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Repartir de zéro
+                </Button>
+              </div>
+            </div>
+          )}
 
           {mockMode && (
             <div className="flex items-center justify-between gap-3 border-b border-violet-500/35 bg-violet-500/15 px-6 py-2 text-xs text-violet-100 backdrop-blur-sm">
